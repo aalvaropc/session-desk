@@ -3,8 +3,9 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import sqlite3
 import tempfile
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -113,10 +114,13 @@ def demo_store() -> Iterator[SessionStore]:
         base = Path(directory)
         claude_root, codex_root = base / "claude", base / "codex"
         now = datetime.datetime.now().timestamp()
+        atlas = Path("/Projects/atlas-web").absolute()
         for index, (project, title, request, topic, branch) in enumerate(SCENARIOS):
             timestamp = now - index * 8100
             sid = f"demo-{index + 1:02d}"
-            project_path = f"~/Projects/{project}"
+            project_path = str(atlas) if project == "atlas-web" else f"~/Projects/{project}"
+            if index == 1:
+                project_path = str(atlas / "worktrees" / "onboarding")
             answer = f"I traced the current behavior and made a focused change.\n\nThe {topic.lower()} check now covers the important edge cases. The result is ready to inspect before continuing."
             records: list[dict[str, Any]]
             if index % 2 == 0:
@@ -276,4 +280,28 @@ def demo_store() -> Iterator[SessionStore]:
                 ],
                 now - (index + 14) * 86400,
             )
+            database = antigravity_home / variant / "conversation_summaries.db"
+            workspace_uris = json.dumps([atlas.as_uri()])
+            with closing(sqlite3.connect(database)) as connection, connection:
+                connection.execute(
+                    "CREATE TABLE conversation_summaries "
+                    "(conversation_id TEXT, workspace_uris TEXT, title TEXT, last_modified_time TEXT)"
+                )
+                connection.execute(
+                    "INSERT INTO conversation_summaries VALUES (?, ?, NULL, NULL)",
+                    (sid, workspace_uris),
+                )
+                if index == 3:
+                    archived = datetime.datetime.fromtimestamp(now - 45 * 86400).astimezone()
+                    connection.execute(
+                        "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)",
+                        (
+                            "b0000000-0000-0000-0000-000000000004",
+                            workspace_uris,
+                            "Archived editor conversation",
+                            archived.isoformat(),
+                        ),
+                    )
+            if index == 3:
+                os.utime(database, (archived.timestamp(),) * 2)
         yield SessionStore(claude_root, codex_root, antigravity_home)

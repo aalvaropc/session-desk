@@ -25,7 +25,7 @@ From a source checkout, use `uv run session-desk start --open`. To explore witho
 
 - Searches complete readable conversations, shows a match preview, and jumps to the message.
 - Copies a resume command or a Markdown brief with the last request, last reply, project, and branch where available.
-- Groups recent sessions by project and provider and opens the conversations behind each count.
+- Open Activity and choose a project to see its latest session, resume context, linked notes and paginated sessions. The project includes sessions in subdirectories and worktrees under its root.
 - Saves editable notes linked to a message and exports them to Markdown.
 - Moves Claude Code and Codex sessions and Claude project memories to recoverable trash.
 - Exports a read-only HTML snapshot with `session-desk --static -o sessions.html`.
@@ -76,3 +76,6 @@ To build a standalone synthetic demo locally, run
 GitHub Pages is configured to use GitHub Actions.
 
 The TypeScript interface is bundled into the Python package. See [architecture](docs/architecture.md), [contributing](CONTRIBUTING.md), and the [MIT license](LICENSE).
+
+For a synthetic performance baseline of the project catalog, run
+`PYTHONPATH=src uv run python scripts/benchmark-projects.py 1000 10000`.

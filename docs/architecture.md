@@ -115,3 +115,17 @@ configuration. Status verifies the authenticated instance identity; stop request
 graceful shutdown and never kills a PID read from disk. Shutdown waits for the catalog
 mutation lock. Only the matching child removes its record, preventing stale cleanup
 from deleting a replacement instance. No machine-wide service or login item is added.
+
+## Project activity
+
+Activity lists the distinct project paths visible to the launch scope, including
+older sessions. Project details use the same descendant check as the session
+filter. The response includes bounded pages of sessions and notes, with message
+excerpts loaded only for the newest session. Opening a message reuses the live
+reader's session and position. The jump from a note also checks the original
+message hash again.
+
+New notes persist their source project path so they remain associated after the
+session enters the trash. The workspace fills in that path for existing notes
+when it can resolve the source session. Static exports describe their embedded
+conversation text as a preview.

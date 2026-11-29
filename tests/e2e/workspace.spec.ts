@@ -8,7 +8,7 @@ test.beforeEach(async ({ page }) => {
 test("demo supports search, provider filters and a visible conversation", async ({
   page,
 }) => {
-  await expect(page.getByTestId("session-row")).toHaveCount(15);
+  await expect(page.getByTestId("session-row")).toHaveCount(16);
   await page.getByTestId("provider-filter").selectOption("codex");
   await expect(page.getByTestId("session-row")).toHaveCount(6);
   await page.getByTestId("search").fill("onboarding");
@@ -77,7 +77,7 @@ test("corrupt browser state recovers and review controls retain focus", async ({
     localStorage.setItem("cc-sessions-state", "{invalid JSON");
   });
   await page.reload();
-  await expect(page.getByTestId("session-row")).toHaveCount(15);
+  await expect(page.getByTestId("session-row")).toHaveCount(16);
   await page.getByTestId("row-open").first().click();
   const keep = page.getByTestId("review-keep");
   await keep.focus();
@@ -95,11 +95,11 @@ test("demo trash and restore never require a filesystem mutation", async ({
   await page.getByTestId("row-select").first().check();
   await page.getByTestId("trash-selected").click();
   await page.getByTestId("confirm-trash").click();
-  await expect(page.getByTestId("session-row")).toHaveCount(14);
+  await expect(page.getByTestId("session-row")).toHaveCount(15);
   await page.getByTestId("nav-trash").click();
   await page.getByTestId("restore-item").first().click();
   await page.getByTestId("nav-sessions").click();
-  await expect(page.getByTestId("session-row")).toHaveCount(15);
+  await expect(page.getByTestId("session-row")).toHaveCount(16);
   expect(requests).toEqual([]);
 });
 
@@ -131,6 +131,43 @@ test("Spanish, mobile list and detail remain usable without page overflow", asyn
   expect(box?.y).toBeLessThan(430);
   await page.getByTestId("row-open").first().click();
   await expect(page.getByTestId("detail-panel")).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+});
+
+test("opens the latest context and linked notes from Activity on mobile", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByTestId("language-select").selectOption("es");
+  await page.getByTestId("theme-toggle").click();
+  await page.getByTestId("nav-activity").click();
+  await page
+    .getByRole("button", { name: /atlas-web/ })
+    .first()
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Última solicitud" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Última respuesta" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Keep focus when the list updates"),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Archived editor conversation" }),
+  ).toBeVisible();
+  const note = page.locator('[id^="project-note-"]');
+  await note.click();
+  await expect(page.locator(".message-hit")).toContainText(
+    "Add arrow-key navigation",
+  );
+  await page.getByRole("button", { name: "Volver al proyecto" }).click();
+  await expect(note).toBeFocused();
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,

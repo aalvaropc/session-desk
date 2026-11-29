@@ -125,6 +125,7 @@ export interface Note {
   body: string;
   updated_at: number;
   source_available: boolean;
+  project_path?: string | null;
 }
 export interface NoteDraft {
   id?: string;
@@ -134,10 +135,19 @@ export interface NoteDraft {
   title: string;
   body: string;
 }
-export interface ActivityGroup {
-  project: string;
-  sessions: Pick<
-    Session,
-    "id" | "title" | "provider" | "updated_at" | "activity_source"
-  >[];
+export const projectPageSize = 10;
+export interface ProjectSummary {
+  path: string;
+  updated_at: string;
+}
+export interface ProjectPage<T> {
+  items: T[];
+  total: number;
+}
+export interface ProjectDetail {
+  latest: Session | null;
+  readable: Session | null;
+  context: ConversationPage["context"];
+  sessions: ProjectPage<Session>;
+  notes: ProjectPage<Note>;
 }

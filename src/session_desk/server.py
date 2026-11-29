@@ -356,6 +356,20 @@ class PanelHandler(BaseHTTPRequestHandler):
             self.reply(200, library)
         elif path == "/api/trash":
             self.reply(200, [entry.to_dict() for entry in self.server.store.list_trash()])
+        elif path == "/api/projects":
+            workspace = self.server.ready_workspace()
+            scope, grep = self.server.project or "", bool(self.server.search)
+            if "root" in params:
+                offset = int(params.get("offset", ["0"])[-1])
+                note_offset = int(params.get("note_offset", ["0"])[-1])
+                if not (0 <= offset <= 10_000_000 and 0 <= note_offset <= 10_000_000):
+                    raise ValueError("Invalid project offset")
+                self.reply(
+                    200,
+                    workspace.project_detail(params["root"][-1], offset, note_offset, scope, grep),
+                )
+            else:
+                self.reply(200, workspace.projects(scope, grep))
         elif path in ("/api/sessions", "/api/search", "/api/activity"):
             self.get_session_list(path, {key: values[-1] for key, values in params.items()})
         elif match := re.fullmatch(r"/api/sessions/([^/]+)(/messages)?", path):
@@ -371,6 +385,23 @@ class PanelHandler(BaseHTTPRequestHandler):
                 return
             workspace = self.server.ready_workspace()
             if not match.group(2):
+                if (
+                    "version" in params
+                    and params["version"][-1] != workspace.rows[identifier].version
+                ):
+                    self.reply(409, {"error": "Conversation changed. Refresh the workspace."})
+                    return
+                if "note" in params and not workspace.note_source_is_current(
+                    params["note"][-1], identifier, int(params.get("position", ["-1"])[-1])
+                ):
+                    self.reply(
+                        409,
+                        {
+                            "error": "The original message is unavailable.",
+                            "code": "source_unavailable",
+                        },
+                    )
+                    return
                 self.reply(200, workspace.session_detail(identifier))
                 return
             offset = int(params["offset"][-1])

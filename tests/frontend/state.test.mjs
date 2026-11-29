@@ -6,6 +6,8 @@ import {
   filterSessions,
   visibleSelection,
   isInteractive,
+  normalizedProjectPath,
+  projectContains,
   wikiParts,
 } from "../.compiled/state.mjs";
 const storage = (value) => ({ getItem: () => value });
@@ -168,4 +170,17 @@ test("memory origins use the same provider and project when native IDs repeat", 
     resolveOriginSession(sessions, { ...memory, project_path: "/missing" }),
     undefined,
   );
+});
+
+test("project paths normalize Windows copies and dotted subdirectories", () => {
+  assert.equal(
+    normalizedProjectPath(String.raw`C:\Repos\App\.`),
+    "c:/repos/app",
+  );
+  assert.equal(
+    projectContains(String.raw`C:\Repos\App`, "c:/repos/app/worktrees/fix"),
+    true,
+  );
+  assert.equal(projectContains("/repos/app", "/repos/app-tools"), false);
+  assert.equal(projectContains("/repos/app", "/repos/app/../app-tools"), false);
 });

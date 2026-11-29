@@ -42,16 +42,35 @@ export function persist(key: string, value: unknown): void {
     return;
   }
 }
+export function normalizedProjectPath(path: string): string {
+  if (!path) return "";
+  const slashed = path.replace(/\\/g, "/");
+  const drive = /^[a-z]:\//i.exec(slashed)?.[0];
+  const prefix =
+    drive ??
+    (slashed.startsWith("//") ? "//" : slashed.startsWith("/") ? "/" : "");
+  const parts: string[] = [];
+  for (const part of slashed.slice(prefix.length).split("/")) {
+    if (!part || part === ".") continue;
+    if (part === ".." && parts.length && parts[parts.length - 1] !== "..")
+      parts.pop();
+    else if (part !== ".." || !prefix) parts.push(part);
+  }
+  const normalized = prefix + parts.join("/");
+  return drive || prefix === "//"
+    ? normalized.toLowerCase()
+    : normalized || ".";
+}
+
 export function projectContains(project: string, path: string): boolean {
-  const root = project.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
-  const child = path.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
   if (!project || !path) return false;
+  const root = normalizedProjectPath(project);
+  const child = normalizedProjectPath(path);
   if (root === child) return true;
-  if (root.startsWith("/") || root.startsWith("~/"))
-    return child.startsWith(root === "/" ? "/" : root + "/");
-  if (/^[a-z]:/i.test(root))
-    return child.toLowerCase().startsWith(root.toLowerCase() + "/");
-  return false;
+  return (
+    (root.startsWith("/") || root.startsWith("~/") || /^[a-z]:/i.test(root)) &&
+    child.startsWith(root.endsWith("/") ? root : root + "/")
+  );
 }
 export function filterSessions(
   sessions: Session[],

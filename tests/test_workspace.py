@@ -130,6 +130,120 @@ class WorkspaceTests(unittest.TestCase):
             workspace.refresh()
             self.assertEqual(workspace.page(query="needle")["total"], 51)
 
+    def test_project_resume_scope_context_and_note_recovery(self):
+        from session_desk.services.workspace import Workspace
+
+        directory = self.root / "claude" / "projects"
+        for name, path, timestamp, count in (
+            ("base", self.project, 1_600_000_000, 1),
+            ("worktree", self.project / "worktrees" / "fix", 1_600_000_050, 43),
+            ("module", self.project / "frontend", 1_600_000_020, 1),
+            ("sibling", self.project.with_name(self.project.name + "-tools"), 1_600_000_060, 1),
+        ):
+            records = [
+                {
+                    "type": "user" if position % 2 == 0 else "assistant",
+                    "cwd": str(path),
+                    "sessionId": "same-native-id",
+                    "message": {"content": f"{name} message {position} " + "x" * 610},
+                }
+                for position in range(count)
+            ]
+            transcript = directory / name / "same-native-id.jsonl"
+            transcript.parent.mkdir(parents=True)
+            transcript.write_text(
+                "".join(json.dumps(row) + "\n" for row in records), encoding="utf-8"
+            )
+            os.utime(transcript, (timestamp, timestamp))
+
+        with Workspace(self.store) as workspace:
+            workspace.refresh()
+            root = str(self.project)
+            projects = workspace.projects("", False)
+            self.assertIn(os.path.normcase(root), [row["path"] for row in projects])
+            detail = workspace.project_detail(root, 0, 0, "", False)
+            self.assertEqual(detail["sessions"]["total"], 3)
+            self.assertEqual(
+                detail["latest"]["project_path"], str(self.project / "worktrees" / "fix")
+            )
+            self.assertEqual(detail["context"]["user"]["position"], 42)
+            self.assertEqual(detail["context"]["assistant"]["position"], 41)
+            self.assertEqual(len(detail["context"]["user"]["text"]), 601)
+            first = detail["latest"]["id"]
+            self.assertEqual(len({row["id"] for row in detail["sessions"]["items"]}), 3)
+            self.assertEqual(
+                {row["session_id"] for row in detail["sessions"]["items"]}, {"same-native-id"}
+            )
+            note = workspace.save_note(None, first, 42, "Decision", "Continue here")
+            self.assertTrue(workspace.note_source_is_current(note["id"], first, 42))
+            self.assertEqual(workspace.project_detail(root, 0, 0, "", False)["notes"]["total"], 1)
+            self.assertEqual(
+                workspace.project_detail(root, 0, 0, "sample project-tools", False)["notes"][
+                    "total"
+                ],
+                0,
+            )
+            workspace.db.execute(
+                "UPDATE message SET text = 'changed' WHERE session_id = ? AND position = 42",
+                (first,),
+            )
+            self.assertFalse(
+                workspace.project_detail(root, 0, 0, "", False)["notes"]["items"][0][
+                    "source_available"
+                ]
+            )
+            self.assertFalse(workspace.note_source_is_current(note["id"], first, 42))
+            latest = detail["latest"]
+            self.assertTrue(self.store.trash([first], {first: latest["version"]}).done)
+            workspace.refresh()
+            retained = workspace.project_detail(root, 0, 0, "", False)["notes"]["items"][0]
+            self.assertEqual(retained["id"], note["id"])
+            self.assertFalse(retained["source_available"])
+
+    def test_project_keeps_newest_metadata_only_session_and_offers_readable_fallback(self):
+        from session_desk.services.workspace import Workspace
+
+        self.antigravity("antigravity-cli")
+        self.antigravity("antigravity-ide", transcript=False)
+        database = self.agy / "antigravity-ide" / "conversation_summaries.db"
+        with closing(sqlite3.connect(database)) as connection, connection:
+            connection.execute(
+                "UPDATE conversation_summaries SET last_modified_time = '2026-11-28T12:00:00Z'"
+            )
+        with Workspace(self.store) as workspace:
+            workspace.refresh()
+            page = workspace.project_detail(str(self.project), 0, 0, "", False)
+            self.assertEqual(page["latest"]["variant"], "ide")
+            self.assertFalse(page["latest"]["has_transcript"])
+            self.assertEqual(page["context"], {})
+            self.assertEqual(page["readable"]["variant"], "cli")
+
+    def test_project_note_migrates_existing_database_twice(self):
+        from session_desk.services.workspace import Workspace
+
+        self.antigravity("antigravity-cli")
+        index = self.root / "legacy.sqlite"
+        with Workspace(self.store, index) as workspace:
+            workspace.refresh()
+            row = next(iter(workspace.rows.values()))
+            digest = workspace.source_hash(row.id, 0)
+            workspace.db.execute("DROP TABLE note")
+            workspace.db.execute(
+                "CREATE TABLE note (id TEXT PRIMARY KEY, session_id TEXT, position INTEGER, source_text_hash TEXT, title TEXT, body TEXT, updated_at INTEGER)"
+            )
+            workspace.db.execute(
+                "INSERT INTO note VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ("old", row.id, 0, digest, "Legacy", "Keep this", 1),
+            )
+            workspace.db.commit()
+        for _ in range(2):
+            with Workspace(self.store, index) as workspace:
+                note = workspace.project_detail(str(self.project), 0, 0, "", False)["notes"][
+                    "items"
+                ][0]
+                self.assertEqual(note["id"], "old")
+                self.assertTrue(note["source_available"])
+
     def test_concurrent_write_preserves_last_readable_snapshot(self):
         from session_desk.providers import antigravity
         from session_desk.services.workspace import Workspace

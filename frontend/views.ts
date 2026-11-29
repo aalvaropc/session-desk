@@ -1,6 +1,7 @@
 import type {
   Bootstrap,
-  ActivityGroup,
+  ProjectDetail,
+  ProjectSummary,
   ConversationState,
   Filters,
   IndexProgress,
@@ -14,7 +15,7 @@ import type {
   TrashEntry,
   View,
 } from "./types.js";
-import { sessionTabs } from "./types.js";
+import { projectPageSize, sessionTabs } from "./types.js";
 import {
   basename,
   escapeHTML as esc,
@@ -52,8 +53,14 @@ export interface ViewState {
   pageOffset: number;
   listPending: boolean;
   indexProgress: IndexProgress;
-  activity: ActivityGroup[];
-  activityDays: number;
+  projects: ProjectSummary[];
+  projectRoot?: string;
+  projectQuery: string;
+  projectPage?: ProjectDetail;
+  projectOffset: number;
+  projectNoteOffset: number;
+  projectLoading: boolean;
+  projectFailed: boolean;
   noteDraft?: NoteDraft;
   items: (Session | Memory | TrashEntry)[];
 }
@@ -84,8 +91,14 @@ export function workspaceMarkup(state: ViewState): string {
     pageOffset,
     listPending,
     indexProgress,
-    activity,
-    activityDays,
+    projects,
+    projectRoot,
+    projectQuery,
+    projectPage,
+    projectOffset,
+    projectNoteOffset,
+    projectLoading,
+    projectFailed,
     noteDraft,
     items,
   } = state;
@@ -152,10 +165,7 @@ export function workspaceMarkup(state: ViewState): string {
     sessions: sessionPage?.catalog_total ?? catalog.sessions.length,
     memories: catalog.memories.length + (catalog.notes?.length ?? 0),
     trash: catalog.trash.length,
-    activity: activity.reduce(
-      (total, group) => total + group.sessions.length,
-      0,
-    ),
+    activity: projects.length,
   };
   const projectOptions =
     sessionPage?.projects ??
@@ -379,7 +389,7 @@ export function workspaceMarkup(state: ViewState): string {
     return `<header class="session-header">
       <div class="session-heading">
         <div class="session-location">${providerBadge(session.provider)}${session.variant ? `<span class="session-variant">${sessionVariant(session)}</span>` : ""}<span class="session-project">${icon("folder")}${esc(basename(session.project_path) || t("unknownProject"))}</span>${session.branch ? `<span class="session-branch">${icon("branch")}${esc(session.branch)}</span>` : ""}</div>
-        <div class="session-header-actions">${button("close-detail", t("backList"), "back", 'class="mobile-back text-button"')}${button("reading-mode", modeLabel, readingMode ? "contract" : "expand", `class="text-button reading-toggle" ${readingMode ? 'aria-keyshortcuts="Escape"' : ""}`)}${button("close-detail", t("closeDetail"), "close", `class="icon-button close-detail" title="${t("closeDetail")}"`)}</div>
+        <div class="session-header-actions">${view === "activity" ? button("close-detail", t("projectReaderBack"), "back", 'class="project-reader-back text-button"') : button("close-detail", t("backList"), "back", 'class="mobile-back text-button"')}${button("reading-mode", modeLabel, readingMode ? "contract" : "expand", `class="text-button reading-toggle" ${readingMode ? 'aria-keyshortcuts="Escape"' : ""}`)}${button("close-detail", t("closeDetail"), "close", `class="icon-button close-detail" title="${t("closeDetail")}"`)}</div>
         <${titleTag} title="${esc(sessionTitle(session))}">${esc(sessionTitle(session))}</${titleTag}>
       </div>
       <div class="session-resume">
@@ -432,7 +442,7 @@ export function workspaceMarkup(state: ViewState): string {
   }
   function detail(): string {
     const item =
-      view === "sessions"
+      view === "sessions" || view === "activity"
         ? (activeSession ??
           catalog.sessions.find((session) => session.id === detailId))
         : catalog.memories.find((memory) => memory.id === detailId);
@@ -443,14 +453,129 @@ export function workspaceMarkup(state: ViewState): string {
       : `<div class="detail-placeholder">${icon("pages")}<h2>${t(view === "sessions" ? "detailPrompt" : "memoryPrompt")}</h2><p>${t(view === "sessions" ? "detailDescription" : "memoryDescription")}</p></div>`;
     return `<aside class="detail-panel ${item ? "has-detail" : ""}" id="detail-panel" ${test("detail-panel")} aria-label="${t("details")}">${content}</aside>`;
   }
+  function projectSessionButton(
+    session: Session,
+    label: string,
+    key: string,
+    position?: number,
+    noteId?: string,
+  ): string {
+    return button(
+      "project-session",
+      label,
+      "arrow",
+      `class="text-button" id="project-${esc(key)}" data-id="${esc(session.id)}"${position === undefined ? "" : ` data-position="${position}" data-version="${esc(session.version)}"`}${noteId ? ` data-note="${esc(noteId)}"` : ""}`,
+    );
+  }
+  function projectPager(action: string, offset: number, total: number): string {
+    if (total <= projectPageSize) return "";
+    return `<div class="page-controls">
+      ${button(action, t("previous"), "back", `class="secondary" data-offset="${Math.max(0, offset - projectPageSize)}" ${offset === 0 || projectLoading ? "disabled" : ""}`)}
+      <span>${offset + 1}–${Math.min(offset + projectPageSize, total)} / ${total}</span>
+      ${button(action, t("next"), "arrow", `class="secondary" data-offset="${offset + projectPageSize}" ${offset + projectPageSize >= total || projectLoading ? "disabled" : ""}`)}
+    </div>`;
+  }
+  function projectLatest(session: Session, page: ProjectDetail): string {
+    const { user, assistant } = page.context;
+    const unanswered =
+      user !== undefined && (!assistant || user.position > assistant.position);
+    const command = commandFor(session);
+    return `<section class="project-latest" aria-labelledby="project-latest">
+      <h3 id="project-latest">${t("projectLatest")}</h3>
+      <h4>${esc(sessionTitle(session))}</h4>
+      <div class="project-session-meta">${providerBadge(session.provider)}${session.variant ? `<span>${sessionVariant(session)}</span>` : ""}
+        <time datetime="${esc(session.updated_at)}">${date(session.updated_at, true)}</time>
+        <span>${t(session.activity_source === "recorded" ? "recordedActivity" : "dateFromFile")}</span>
+        ${session.branch ? `<span>${icon("branch")}${esc(session.branch)}</span>` : ""}
+      </div>
+      ${!catalog.paged && (user || assistant) ? `<p class="muted">${t("previewConversation")}</p>` : ""}
+      ${unanswered && catalog.mode !== "static" ? `<p class="muted">${t("projectUnanswered")}</p>` : ""}
+      <div class="project-excerpts">${(["user", "assistant"] as const)
+        .map((role) => {
+          const message = page.context[role];
+          if (!message) return "";
+          const label = t(
+            role === "user"
+              ? "lastRequest"
+              : unanswered
+                ? "projectPreviousReply"
+                : "lastReply",
+          );
+          return `<article><div><h5>${label}</h5>${projectSessionButton(session, t("openMessage"), role, message.position)}</div><p>${esc(message.text)}</p></article>`;
+        })
+        .join("")}</div>
+      ${session.has_transcript === false ? `<p class="muted">${t("metadataOnly")}</p>` : !user && !assistant ? `<p class="muted">${t("contextUnavailable")}</p>` : ""}
+      <div class="project-resume">
+        <div><span>${t("project")}</span><code>${esc(session.project_path || t("unknownProject"))}</code>
+        ${command ? `<code>${esc(command)}</code>` : session.variant ? `<p>${t(session.variant === "app" ? "appResumeHint" : "ideResumeHint")}</p>` : ""}</div>
+        ${button("project-copy", t(command ? "copyCommand" : "copyTitleId"), "copy", 'class="secondary"')}
+      </div>
+      <div class="project-reader-links">${projectSessionButton(session, t("projectOpenSession"), "latest")}${page.readable ? projectSessionButton(page.readable, t("projectOpenReadable"), "readable") : ""}</div>
+    </section>`;
+  }
   function activityMarkup(): string {
-    return `<div class="toolbar"><div class="filters"><label><span class="sr-only">${t("activity")}</span><select id="activity-days">${selectOptions(
-      [
-        { value: "7", label: t("days7") },
-        { value: "30", label: t("days30") },
-      ],
-      String(activityDays),
-    )}</select></label><label><span class="sr-only">${t("provider")}</span><select id="provider" aria-label="${t("provider")}">${selectOptions(providerOptions, filters.provider)}</select></label></div></div><div class="analysis-groups">${activity.length ? activity.map((group) => `<details class="analysis-group" open><summary>${esc(group.project || t("unknownProject"))}<span>${group.sessions.length}</span></summary><ul>${group.sessions.map((session) => `<li>${button("activity-session", session.title || t("untitled"), undefined, `class="text-button" data-id="${esc(session.id)}"`)}<span>${providerBadge(session.provider)} <time>${date(session.updated_at)}</time>${session.activity_source !== "recorded" ? ` · ${t("dateFromFile")}` : ""}</span></li>`).join("")}</ul></details>`).join("") : `<p class="muted">${t("noActivity")}</p>`}</div>`;
+    if (detailId)
+      return `<div class="work-area project-reader">${activeSession ? detail() : `<div class="project-scroll" role="status">${button("close-detail", t("projectReaderBack"), "back", 'class="text-button"')}<p>${t("loadingConversation")}</p></div>`}</div>`;
+    const status = projectFailed
+      ? `<div class="notice error">${t("projectLoadFailed")}${button("project-retry", t("retry"), "refresh", 'class="secondary"')}</div>`
+      : projectLoading
+        ? `<p role="status" class="muted">${t("projectLoading")}</p>`
+        : "";
+    if (projectRoot === undefined) {
+      const query = projectQuery.trim().toLocaleLowerCase();
+      const visible = projects.filter(({ path }) =>
+        (path || t("unknownProject")).toLocaleLowerCase().includes(query),
+      );
+      return `<div class="toolbar"><label class="search-box">${icon("search")}<input type="search" id="project-search" aria-label="${t("projectSearch")}" placeholder="${t("projectSearch")}" value="${esc(projectQuery)}"></label></div>
+        <section class="project-scroll project-index" data-stage="index" aria-label="${t("projects")}">${status}
+        ${visible
+          .map(
+            (
+              { path, updated_at },
+              index,
+            ) => `<button type="button" id="project-entry-${index}" class="project-entry" data-action="project-open" data-id="${esc(path)}">
+          ${icon("folder")}<span><strong>${esc(basename(path) || t("unknownProject"))}</strong>${path ? `<small>${esc(path)}</small>` : ""}</span>
+          ${updated_at ? `<time datetime="${esc(updated_at)}">${date(updated_at)}</time>` : ""}${icon("arrow")}</button>`,
+          )
+          .join("")}
+        ${!visible.length && !status ? `<p class="muted">${t(query ? "projectEmpty" : "noActivity")}</p>` : ""}</section>`;
+    }
+    const page = projectPage;
+    return `<section class="project-scroll project-sheet" data-stage="detail" aria-labelledby="project-title">
+      <header>${button("project-index", t("projectBack"), "back", 'class="text-button project-index-back"')}<h2 id="project-title" tabindex="-1">${esc(basename(projectRoot) || t("unknownProject"))}</h2>${projectRoot ? `<code>${esc(projectRoot)}</code>` : ""}</header>
+      ${status}
+      ${
+        page
+          ? `${page.latest ? projectLatest(page.latest, page) : `<p class="muted">${t("projectNoSessions")}</p>`}
+      <section aria-labelledby="project-notes-page-heading"><h3 id="project-notes-page-heading" tabindex="-1">${t("notes")}</h3>
+        ${
+          page.notes.items.length
+            ? `<ul class="project-rows">${page.notes.items
+                .map(
+                  (
+                    note,
+                  ) => `<li><div><strong>${esc(note.title)}</strong><p>${esc(note.body)}</p></div>
+          ${note.source_available ? button("project-session", t("openMessage"), "arrow", `class="text-button" id="project-note-${esc(note.id)}" data-id="${esc(note.session_id)}" data-position="${note.position}" data-note="${esc(note.id)}"`) : `<span class="muted">${t("sourceUnavailable")}</span>`}</li>`,
+                )
+                .join("")}</ul>`
+            : `<p class="muted">${t("projectNoNotes")}</p>`
+        }
+        ${projectPager("project-notes-page", projectNoteOffset, page.notes.total)}
+      </section>
+      <section aria-labelledby="project-sessions-page-heading"><h3 id="project-sessions-page-heading" tabindex="-1">${t("projectRecent")}</h3>
+        <ul class="project-rows">${page.sessions.items
+          .map(
+            (
+              session,
+            ) => `<li><div>${projectSessionButton(session, sessionTitle(session), `row-${session.id}`)}
+          ${session.branch || session.project_path !== projectRoot ? `<p>${esc(session.project_path !== projectRoot ? session.project_path : session.branch)}</p>` : ""}</div>
+          <div class="project-session-meta">${providerBadge(session.provider)}<time datetime="${esc(session.updated_at)}">${date(session.updated_at)}</time></div></li>`,
+          )
+          .join("")}</ul>
+        ${projectPager("project-sessions-page", projectOffset, page.sessions.total)}
+      </section>`
+          : ""
+      }</section>`;
   }
   function notesMarkup(): string {
     const query = filters.query.trim().toLocaleLowerCase();
@@ -483,5 +608,5 @@ export function workspaceMarkup(state: ViewState): string {
     view === "activity"
       ? activityMarkup()
       : `${toolbar()}${selected.size ? `<div class="bulk-bar"><strong>${selected.size} ${t("selected")}</strong>${button("clear-selection", t("clearSelection"), undefined, 'class="text-button"')}${button("trash", t("moveTrash"), "trash", `class="danger-button" ${test("trash-selected")} ${filesDisabled()}`)}</div>` : ""}<div class="work-area ${view === "trash" ? "trash-area" : ""}">${list(items)}${view !== "trash" ? detail() : ""}</div>${view === "memories" ? notesMarkup() : ""}`;
-  return `${sidebar()}<main class="workspace ${view === "sessions" ? "sessions-workspace" : ""} ${readingMode && detailId ? "reader-expanded" : ""} ${mobileDetail ? "mobile-detail" : ""} ${view === "memories" && catalog.notes?.length ? "has-notes" : ""}"><header class="page-header"><div><h1>${t(view)}</h1><p>${t(descriptions[view])}</p></div><div class="header-actions">${catalog.mode === "local" ? button("refresh", t("refresh"), "refresh", `class="secondary" ${test("refresh")} ${busy || indexStatus ? "disabled" : ""}`) : ""}<span class="private-label">${icon("shield")}${t("privacy")}</span></div></header><div class="summary-strip"><span><strong>${counts[view]}</strong> ${t(view === "sessions" || view === "activity" ? "conversations" : view === "memories" ? "memoryCount" : "trashCount")}</span>${view === "sessions" ? `<span><strong>${projectOptions.length}</strong> ${t("projects")}</span><span class="summary-providers">Claude Code <span>·</span> Codex <span>·</span> Antigravity</span>` : ""}<span class="snapshot-date">${t("generated")} ${date(catalog.generated_at)}</span></div>${catalog.mode === "demo" ? `<div class="demo-banner"><span>${icon("terminal")}${t("demoBanner")}</span>${button("reset", t("resetDemo"), "refresh", `class="text-button" ${test("reset-demo")}`)}</div>` : catalog.mode === "static" ? `<div class="static-banner">${icon("shield")}${t("readOnly")}</div>` : ""}${error ? `<div class="notice error" role="alert"><span>${esc(error)}</span>${button("dismiss-error", t("dismiss"), "close", 'class="icon-button"')}</div>` : ""}${notice ? `<div class="notice success" role="status"><span>${esc(notice)}</span>${button("dismiss-notice", t("dismiss"), "close", 'class="icon-button"')}</div>` : ""}${indexProgress.phase === "error" ? `<p class="notice error" role="alert">${t("indexFailed")}</p>` : ""}${indexStatus ? `<p class="notice" role="status" data-testid="index-progress">${esc(indexStatus)}</p>` : ""}${catalog.warnings.length ? `<details class="warnings"><summary>${t("warnings")} (${catalog.warnings.length})</summary>${catalog.warnings.map((warning) => `<p>${esc(warning.message)}${warning.path ? `<code>${esc(warning.path)}</code>` : ""}</p>`).join("")}</details>` : ""}${layout}</main>${noteDialog()}<dialog id="trash-dialog" aria-labelledby="dialog-title"><form method="dialog"><div class="dialog-icon">${icon("trash")}</div><h2 id="dialog-title">${t("confirmTitle")}</h2><p>${selected.size} ${t("selected")}. ${t("confirmDescription")}</p><div class="dialog-actions"><button class="secondary" value="cancel" autofocus>${t("cancel")}</button><button type="button" data-action="confirm-trash" class="danger-button" ${test("confirm-trash")}>${t("confirmTrash")}</button></div></form></dialog>`;
+  return `${sidebar()}<main class="workspace ${view === "sessions" || (view === "activity" && detailId) ? "sessions-workspace" : ""} ${readingMode && detailId ? "reader-expanded" : ""} ${mobileDetail ? "mobile-detail" : ""} ${view === "memories" && catalog.notes?.length ? "has-notes" : ""}"><header class="page-header"><div><h1>${t(view)}</h1><p>${t(descriptions[view])}</p></div><div class="header-actions">${catalog.mode === "local" ? button("refresh", t("refresh"), "refresh", `class="secondary" ${test("refresh")} ${busy || indexStatus ? "disabled" : ""}`) : ""}<span class="private-label">${icon("shield")}${t("privacy")}</span></div></header><div class="summary-strip"><span><strong>${counts[view]}</strong> ${t(view === "activity" ? "projects" : view === "sessions" ? "conversations" : view === "memories" ? "memoryCount" : "trashCount")}</span>${view === "sessions" ? `<span><strong>${projectOptions.length}</strong> ${t("projects")}</span><span class="summary-providers">Claude Code <span>·</span> Codex <span>·</span> Antigravity</span>` : ""}<span class="snapshot-date">${t("generated")} ${date(catalog.generated_at)}</span></div>${catalog.mode === "demo" ? `<div class="demo-banner"><span>${icon("terminal")}${t("demoBanner")}</span>${button("reset", t("resetDemo"), "refresh", `class="text-button" ${test("reset-demo")}`)}</div>` : catalog.mode === "static" ? `<div class="static-banner">${icon("shield")}${t("readOnly")}</div>` : ""}${error ? `<div class="notice error" role="alert"><span>${esc(error)}</span>${button("dismiss-error", t("dismiss"), "close", 'class="icon-button"')}</div>` : ""}${notice ? `<div class="notice success" role="status"><span>${esc(notice)}</span>${button("dismiss-notice", t("dismiss"), "close", 'class="icon-button"')}</div>` : ""}${indexProgress.phase === "error" ? `<p class="notice error" role="alert">${t("indexFailed")}</p>` : ""}${indexStatus ? `<p class="notice" role="status" data-testid="index-progress">${esc(indexStatus)}</p>` : ""}${catalog.warnings.length ? `<details class="warnings"><summary>${t("warnings")} (${catalog.warnings.length})</summary>${catalog.warnings.map((warning) => `<p>${esc(warning.message)}${warning.path ? `<code>${esc(warning.path)}</code>` : ""}</p>`).join("")}</details>` : ""}${layout}</main>${noteDialog()}<dialog id="trash-dialog" aria-labelledby="dialog-title"><form method="dialog"><div class="dialog-icon">${icon("trash")}</div><h2 id="dialog-title">${t("confirmTitle")}</h2><p>${selected.size} ${t("selected")}. ${t("confirmDescription")}</p><div class="dialog-actions"><button class="secondary" value="cancel" autofocus>${t("cancel")}</button><button type="button" data-action="confirm-trash" class="danger-button" ${test("confirm-trash")}>${t("confirmTrash")}</button></div></form></dialog>`;
 }

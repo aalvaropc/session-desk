@@ -53,6 +53,23 @@ def build_catalog(
             if needle in f"{memory.name} {memory.description} {memory.body}".casefold()
         ]
     trash = store.list_trash()
+    demo_source = next(
+        (row for row in sessions if row.session_id == "demo-01" and row.messages), None
+    )
+    notes = []
+    if mode == "demo" and demo_source is not None:
+        notes.append(
+            {
+                "id": "demo-focus-note",
+                "session_id": demo_source.id,
+                "project_path": demo_source.project_path,
+                "position": 0,
+                "title": "Keep focus when the list updates",
+                "body": "Restore focus to the control that started the update.",
+                "updated_at": demo_source.timestamp,
+                "source_available": True,
+            }
+        )
     return {
         "sessions": [session.to_dict() for session in sessions],
         "memories": [memory.to_dict() for memory in memories],
@@ -61,6 +78,7 @@ def build_catalog(
         "mode": mode,
         "token": token if mode == "local" else None,
         "warnings": [warning.to_dict() for warning in store.warnings],
+        "notes": notes,
     }
 
 

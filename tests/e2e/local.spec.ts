@@ -9,6 +9,7 @@ test("local API powers session and memory trash and restore against isolated fil
   await page.goto("http://127.0.0.1:8768");
   await page.getByTestId("language-select").selectOption("en");
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await expect(page.getByTestId("session-row")).toHaveCount(16);
   await page.getByTestId("copy-command").click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(
     "claude --resume",
@@ -16,11 +17,11 @@ test("local API powers session and memory trash and restore against isolated fil
   await page.getByTestId("row-select").first().check();
   await page.getByTestId("trash-selected").click();
   await page.getByTestId("confirm-trash").click();
-  await expect(page.getByTestId("session-row")).toHaveCount(14);
+  await expect(page.getByTestId("session-row")).toHaveCount(15);
   await page.getByTestId("nav-trash").click();
   await page.getByTestId("restore-item").click();
   await page.getByTestId("nav-sessions").click();
-  await expect(page.getByTestId("session-row")).toHaveCount(15);
+  await expect(page.getByTestId("session-row")).toHaveCount(16);
   await page.getByTestId("nav-memories").click();
   await page.getByTestId("row-select").first().check();
   await page.getByTestId("trash-selected").click();
@@ -129,8 +130,21 @@ test("opens Antigravity CLI, App and IDE and drills into activity", async ({
     );
   }
   await page.getByTestId("nav-activity").click();
-  await page.locator("#activity-days").selectOption("30");
-  await page.locator("#provider").selectOption("antigravity");
+  await page
+    .getByRole("button", { name: /atlas-web/ })
+    .first()
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Latest session" }),
+  ).toBeVisible();
+  const assistant = page.locator("#project-assistant");
+  await expect(assistant).toBeVisible();
+  await assistant.click();
+  await expect(page.locator(".message-hit")).toContainText(
+    "claude synthetic middle message 43",
+  );
+  await page.getByRole("button", { name: "Back to project" }).click();
+  await expect(assistant).toBeFocused();
   await page.getByRole("button", { name: "Trace a CLI command" }).click();
   await expect(page.getByTestId("detail-panel")).toContainText(
     "agy --conversation",
@@ -151,7 +165,7 @@ test("shows indexing status while browsing the cached catalog", async ({
   await expect(page.getByTestId("index-progress")).toHaveText(
     "Indexing conversations · 2 / 15",
   );
-  await expect(page.getByTestId("session-row")).toHaveCount(15);
+  await expect(page.getByTestId("session-row")).toHaveCount(16);
   await expect(page.getByTestId("copy-command")).toBeEnabled();
   await expect(page.getByTestId("refresh")).toBeDisabled();
   indexing = false;

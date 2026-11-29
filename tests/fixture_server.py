@@ -12,7 +12,7 @@ with demo_store() as store:
         path = Path(session.file_path)
         original = path.stat()
         with path.open("a", encoding="utf-8") as stream:
-            for i in range(14):
+            for i in range(44):
                 text = f"{provider} synthetic middle message {i}"
                 if provider == "claude":
                     record = {"type": "assistant", "message": {"content": text}}

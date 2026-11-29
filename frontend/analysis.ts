@@ -1,10 +1,13 @@
 import type {
-  ActivityGroup,
   ContextMessage,
   ConversationPage,
   Note,
+  ProjectDetail,
+  ProjectSummary,
   Session,
 } from "./types.js";
+import { projectPageSize } from "./types.js";
+import { normalizedProjectPath, projectContains } from "./state.js";
 import { translate, type TextKey } from "./i18n.js";
 
 export function embeddedConversation(session: Session): ConversationPage {
@@ -41,30 +44,98 @@ export function contextMarkdown(
   );
 }
 
-export function localActivity(
+const compareSessions = (a: Session, b: Session): number =>
+  b.timestamp - a.timestamp || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+const projectMatches = (root: string, path: string): boolean =>
+  root ? projectContains(root, path) : !path;
+
+export function localProjects(
   sessions: Session[],
-  reference: number,
-  days: number,
-  provider: string,
-): ActivityGroup[] {
-  const groups = new Map<string, ActivityGroup>();
-  for (const session of [...sessions].sort(
-    (a, b) => b.timestamp - a.timestamp,
-  )) {
-    if (
-      session.timestamp < reference - days * 86400 ||
-      (provider !== "all" && session.provider !== provider)
-    )
-      continue;
-    const project = session.project_path;
-    const group = groups.get(project) ?? { project, sessions: [] };
-    group.sessions.push({
-      ...session,
-      title: session.title || session.first_message,
-    });
-    groups.set(project, group);
+  notes: Note[],
+): ProjectSummary[] {
+  const roots = new Map<string, string | null>(
+    sessions.map((session) => [
+      normalizedProjectPath(session.project_path),
+      null,
+    ]),
+  );
+  for (const note of notes) {
+    const path = normalizedProjectPath(note.project_path ?? "");
+    if (path && !roots.has(path)) roots.set(path, null);
   }
-  return [...groups.values()];
+  for (const session of [...sessions].sort(compareSessions)) {
+    const path = normalizedProjectPath(session.project_path);
+    if (!roots.get(path)) roots.set(path, session.updated_at);
+    let parent = path;
+    while (parent.includes("/")) {
+      parent = parent.slice(0, parent.lastIndexOf("/"));
+      const root = /^[a-z]:$/i.test(parent) ? parent + "/" : parent || "/";
+      if (roots.has(root) && !roots.get(root) && projectContains(root, path))
+        roots.set(root, session.updated_at);
+    }
+  }
+  return [...roots]
+    .map(([path, updated_at]) => ({ path, updated_at: updated_at ?? "" }))
+    .sort(
+      (a, b) =>
+        (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0),
+    );
+}
+
+export function localProject(
+  sessions: Session[],
+  notes: Note[],
+  root: string,
+  offset: number,
+  noteOffset: number,
+): ProjectDetail {
+  const rows = sessions
+    .filter((session) => projectMatches(root, session.project_path))
+    .sort(compareSessions);
+  const latest = rows[0] ?? null;
+  const context = latest ? embeddedConversation(latest).context : {};
+  for (const item of Object.values(context)) {
+    if (item && item.text.length > 600)
+      item.text = item.text.slice(0, 600) + "…";
+  }
+  const byId = new Map(rows.map((item) => [item.id, item]));
+  const projectNotes = notes
+    .filter(
+      (note) =>
+        root &&
+        projectMatches(
+          root,
+          note.project_path ?? byId.get(note.session_id)?.project_path ?? "",
+        ),
+    )
+    .sort((a, b) => b.updated_at - a.updated_at || a.id.localeCompare(b.id));
+  return {
+    latest,
+    readable:
+      latest?.has_transcript === false
+        ? (rows.find(
+            (session) =>
+              session.has_transcript !== false && session.messages.length,
+          ) ?? null)
+        : null,
+    context,
+    sessions: {
+      items: rows.slice(offset, offset + projectPageSize),
+      total: rows.length,
+    },
+    notes: {
+      items: projectNotes
+        .slice(noteOffset, noteOffset + projectPageSize)
+        .map((note) => ({
+          ...note,
+          body:
+            note.body.length > 240 ? note.body.slice(0, 240) + "…" : note.body,
+          source_available: note.source_available && byId.has(note.session_id),
+        })),
+      total: projectNotes.length,
+    },
+  };
 }
 
 export function noteMarkdown(note: Note): string {

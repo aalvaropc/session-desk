@@ -1,7 +1,8 @@
 import { workspaceMarkup } from "./views.js";
 import type {
   Bootstrap,
-  ActivityGroup,
+  ProjectDetail,
+  ProjectSummary,
   ConversationPage,
   ConversationState,
   Filters,
@@ -17,7 +18,7 @@ import type {
   TrashEntry,
   View,
 } from "./types.js";
-import { sessionTabs } from "./types.js";
+import { projectPageSize, sessionTabs } from "./types.js";
 import {
   filterSessions,
   isInteractive,
@@ -33,7 +34,8 @@ import { translate, type TextKey } from "./i18n.js";
 import {
   contextMarkdown,
   embeddedConversation,
-  localActivity,
+  localProject,
+  localProjects,
   noteMarkdown,
 } from "./analysis.js";
 
@@ -113,9 +115,19 @@ let activeSession: Session | undefined;
 let conversation: ConversationState | undefined;
 let targetMessage: number | undefined;
 let sessionRequest = 0;
-let activity: ActivityGroup[] = [];
-let activityDays = 7;
-let activityRequest = 0;
+let projects: ProjectSummary[] = [];
+let projectRoot: string | undefined;
+let projectQuery = "";
+let projectPage: ProjectDetail | undefined;
+let projectOffset = 0;
+let projectNoteOffset = 0;
+let projectRequest = 0;
+let projectLoading = false;
+let projectFailed = false;
+let projectIndexScroll = 0;
+let projectDetailScroll = 0;
+const projectWindowScroll = { index: 0, detail: 0 };
+let projectReaderOrigin: string | undefined;
 let noteDraft: NoteDraft | undefined;
 const conversationCache = new Map<string, ConversationPage>();
 const demoRemoved = new Map<string, Session | Memory>();
@@ -173,6 +185,15 @@ function render(): void {
     active?.tagName === "INPUT" && active.type === "search"
       ? active.selectionStart
       : null;
+  const projectScroll = root.querySelector<HTMLElement>(".project-scroll");
+  if (projectScroll?.dataset.stage === "index") {
+    projectIndexScroll = projectScroll.scrollTop;
+    projectWindowScroll.index = window.scrollY;
+  }
+  if (projectScroll?.dataset.stage === "detail") {
+    projectDetailScroll = projectScroll.scrollTop;
+    projectWindowScroll.detail = window.scrollY;
+  }
   const previousList = root.querySelector(".list-scroll");
   if (previousList?.getClientRects().length)
     listScroll = previousList.scrollTop;
@@ -186,6 +207,7 @@ function render(): void {
   selected = visibleSelection(selected, items);
   if (
     detailId &&
+    view !== "activity" &&
     activeSession?.id !== detailId &&
     !items.some((item) => item.id === detailId)
   ) {
@@ -220,8 +242,14 @@ function render(): void {
     pageOffset,
     listPending,
     indexProgress,
-    activity,
-    activityDays,
+    projects,
+    projectRoot,
+    projectQuery,
+    projectPage,
+    projectOffset,
+    projectNoteOffset,
+    projectLoading,
+    projectFailed,
     noteDraft,
     items,
   });
@@ -251,6 +279,16 @@ function render(): void {
   focusTarget?.focus({ preventScroll: true });
   if (selectionStart !== null && focusTarget instanceof HTMLInputElement)
     focusTarget.setSelectionRange(selectionStart, selectionStart);
+  const currentProjectScroll =
+    root.querySelector<HTMLElement>(".project-scroll");
+  if (currentProjectScroll?.dataset.stage === "index") {
+    currentProjectScroll.scrollTop = projectIndexScroll;
+    window.scrollTo(0, projectWindowScroll.index);
+  }
+  if (currentProjectScroll?.dataset.stage === "detail") {
+    currentProjectScroll.scrollTop = projectDetailScroll;
+    window.scrollTo(0, projectWindowScroll.detail);
+  }
   const listElement = root.querySelector(".list-scroll");
   if (listElement) listElement.scrollTop = listScroll;
   const detailElement = root.querySelector(".detail-content");
@@ -279,7 +317,12 @@ function closeDetail(): void {
   readingMode = false;
   mobileDetail = false;
 }
-function openItem(id: string, position?: number): void {
+function openItem(
+  id: string,
+  position?: number,
+  noteId?: string,
+  version?: string,
+): void {
   const request = ++sessionRequest;
   detailId = id;
   mobileDetail = true;
@@ -287,18 +330,25 @@ function openItem(id: string, position?: number): void {
   copiedMessage = undefined;
   detailTab = "conversation";
   activeSession =
-    view === "sessions"
+    (view === "sessions" || view === "activity") && !noteId && !version
       ? catalog.sessions.find((item) => item.id === id)
       : undefined;
   conversation = undefined;
   targetMessage = position ?? activeSession?.hit?.position;
   render();
   root.querySelector(".detail-content")?.scrollTo(0, 0);
-  if (view !== "sessions") return;
+  if (view !== "sessions" && view !== "activity") return;
   if (activeSession) {
     void loadConversation();
   } else if (catalog.paged) {
-    void api(`/api/sessions/${encodeURIComponent(id)}`)
+    const params = new URLSearchParams();
+    if (noteId) {
+      params.set("note", noteId);
+      params.set("position", String(position));
+    }
+    if (version) params.set("version", version);
+    const query = params.size ? `?${params}` : "";
+    void api(`/api/sessions/${encodeURIComponent(id)}${query}`)
       .then((result) => {
         if (request !== sessionRequest) return;
         detailId = id;
@@ -308,17 +358,26 @@ function openItem(id: string, position?: number): void {
         void loadConversation();
       })
       .catch((failure: unknown) => {
-        if (request === sessionRequest) showError(failure);
+        if (request === sessionRequest) {
+          if (view === "activity") {
+            closeProjectReader();
+            void refreshProjects();
+          }
+          showError(failure);
+        }
       });
   }
 }
 function scrollToMessage(): void {
   if (targetMessage === undefined) return;
   const message = root.querySelector<HTMLElement>(
-    `[data-position="${targetMessage}"]`,
+    `article[data-position="${targetMessage}"]`,
   );
   message?.scrollIntoView({ block: "nearest" });
-  if (message && document.activeElement?.closest(".detail-panel"))
+  if (
+    message &&
+    (view === "activity" || document.activeElement?.closest(".detail-panel"))
+  )
     message.focus({ preventScroll: true });
 }
 function cacheConversation(key: string, page: ConversationPage): void {
@@ -367,7 +426,17 @@ async function loadConversation(
     if (conversation !== current) return;
     current.page = result;
     cacheConversation(key, result);
-  } catch {
+  } catch (failure) {
+    if (
+      conversation === current &&
+      view === "activity" &&
+      failure instanceof RequestError &&
+      [404, 409].includes(failure.status)
+    ) {
+      closeProjectReader();
+      notice = t("projectConversationChanged");
+      void refreshProjects();
+    }
     current.failed = true;
   } finally {
     if (conversation === current) {
@@ -441,28 +510,78 @@ function updateSessionFilters(): void {
   closeDetail();
   void fetchSessions({ reset: true });
 }
-async function refreshActivity(): Promise<void> {
-  const request = ++activityRequest;
+async function refreshProjects(): Promise<void> {
+  const request = ++projectRequest;
+  const selectedRoot = projectRoot;
+  const params = new URLSearchParams({
+    offset: String(projectOffset),
+    note_offset: String(projectNoteOffset),
+  });
+  if (selectedRoot !== undefined) params.set("root", selectedRoot);
+  projectLoading = true;
+  projectFailed = false;
+  render();
   try {
-    const params = new URLSearchParams({
-      days: String(activityDays),
-      provider: filters.provider,
-    });
-    const result = catalog.paged
-      ? ((await api(`/api/activity?${params}`)) as ActivityGroup[])
-      : localActivity(
-          catalog.sessions,
-          referenceTime(),
-          activityDays,
-          filters.provider,
-        );
-    if (request === activityRequest && view === "activity") {
-      activity = result;
-      render();
+    const notes = catalog.notes ?? [];
+    if (selectedRoot === undefined) {
+      const result = catalog.paged
+        ? ((await api("/api/projects")) as ProjectSummary[])
+        : localProjects(catalog.sessions, notes);
+      if (request === projectRequest) projects = result;
+    } else {
+      const result = catalog.paged
+        ? ((await api(`/api/projects?${params}`)) as ProjectDetail)
+        : localProject(
+            catalog.sessions,
+            notes,
+            selectedRoot,
+            projectOffset,
+            projectNoteOffset,
+          );
+      if (request === projectRequest) {
+        const lastOffset = (total: number): number =>
+          Math.max(
+            0,
+            Math.floor((total - 1) / projectPageSize) * projectPageSize,
+          );
+        if (
+          projectOffset > lastOffset(result.sessions.total) ||
+          projectNoteOffset > lastOffset(result.notes.total)
+        ) {
+          projectOffset = Math.min(
+            projectOffset,
+            lastOffset(result.sessions.total),
+          );
+          projectNoteOffset = Math.min(
+            projectNoteOffset,
+            lastOffset(result.notes.total),
+          );
+          await refreshProjects();
+        } else {
+          projectPage = result;
+        }
+      }
     }
   } catch (failure) {
-    if (request === activityRequest) showError(failure);
+    if (request === projectRequest) {
+      projectFailed = true;
+      showError(failure);
+    }
+  } finally {
+    if (request === projectRequest) {
+      projectLoading = false;
+      if (view === "activity") render();
+    }
   }
+}
+function closeProjectReader(): void {
+  closeDetail();
+  render();
+  (
+    document.getElementById(projectReaderOrigin ?? "") ??
+    document.getElementById("project-title")
+  )?.focus({ preventScroll: true });
+  projectReaderOrigin = undefined;
 }
 function showNote(draft: NoteDraft): void {
   noteDraft = draft;
@@ -501,13 +620,20 @@ async function saveNote(event: SubmitEvent): Promise<void> {
   const submit = form.querySelector<HTMLButtonElement>('[type="submit"]');
   if (submit) submit.disabled = true;
   try {
+    const previousNote = catalog.notes?.find((note) => note.id === draft.id);
+    const sourceSession = catalog.sessions.find(
+      (session) => session.id === draft.session_id,
+    );
     const saved =
       catalog.mode === "demo"
         ? {
             ...draft,
             id: draft.id ?? String(Date.now()),
             updated_at: Date.now() / 1000,
-            source_available: true,
+            source_available:
+              !!sourceSession && (previousNote?.source_available ?? true),
+            project_path:
+              previousNote?.project_path ?? sourceSession?.project_path,
           }
         : ((await api("/api/notes", draft)) as Note);
     catalog.notes = [
@@ -516,11 +642,20 @@ async function saveNote(event: SubmitEvent): Promise<void> {
     ];
     noteDraft = undefined;
     notice = t("noteSaved");
+    if (view === "activity") void refreshProjects();
     render();
   } catch {
     const message = form.querySelector<HTMLElement>("[role=alert]");
     if (message) message.textContent = t("requestFailed");
     if (submit) submit.disabled = false;
+  }
+}
+class RequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
   }
 }
 async function api(path: string, body?: unknown): Promise<unknown> {
@@ -535,8 +670,9 @@ async function api(path: string, body?: unknown): Promise<unknown> {
   });
   const result = (await response.json()) as { error?: string };
   if (!response.ok)
-    throw new Error(
+    throw new RequestError(
       typeof result.error === "string" ? result.error : t("requestFailed"),
+      response.status,
     );
   return result;
 }
@@ -555,7 +691,7 @@ async function refresh(cached = false): Promise<void> {
     throw new Error(t("requestFailed"));
   catalog = value;
   conversationCache.clear();
-  closeDetail();
+  if (view !== "activity") closeDetail();
   if (view === "sessions") {
     await fetchSessions();
     const session = sessionPage?.sessions.find((row) => row.id === previous);
@@ -568,7 +704,7 @@ async function refresh(cached = false): Promise<void> {
     }
     openFirstSession();
   } else if (view === "activity") {
-    await refreshActivity();
+    await refreshProjects();
   }
   if (catalog.background_index) void monitorBackgroundIndex();
 }
@@ -720,6 +856,11 @@ root.addEventListener("input", (event) => {
     filters.query = input.value;
     scheduleSearch();
     render();
+  } else if (input.id === "project-search") {
+    projectQuery = input.value;
+    projectIndexScroll = 0;
+    root.querySelector(".project-scroll")?.scrollTo(0, 0);
+    render();
   }
 });
 root.addEventListener("change", (event) => {
@@ -741,11 +882,8 @@ root.addEventListener("change", (event) => {
   else if (control.id === "project") filters.project = control.value;
   else if (control.id === "review") filters.review = control.value;
   else if (control.id === "age") age = control.value;
-  else if (control.id === "activity-days") activityDays = Number(control.value);
   if (["provider", "project", "review"].includes(control.id))
     updateSessionFilters();
-  if (view === "activity" && ["provider", "activity-days"].includes(control.id))
-    void refreshActivity();
   render();
 });
 root.addEventListener("click", async (event) => {
@@ -773,7 +911,7 @@ root.addEventListener("click", async (event) => {
     listRequest++;
     window.clearTimeout(searchTimer);
     if (view === "sessions") void fetchSessions({ reset: true });
-    if (view === "activity") void refreshActivity();
+    if (view === "activity") void refreshProjects();
     notice = "";
     error = "";
     render();
@@ -800,6 +938,10 @@ root.addEventListener("click", async (event) => {
   else if (action === "dismiss-error") error = "";
   else if (action === "dismiss-notice") notice = "";
   else if (action === "close-detail") {
+    if (view === "activity") {
+      closeProjectReader();
+      return;
+    }
     const previous = detailId;
     closeDetail();
     render();
@@ -842,7 +984,68 @@ root.addEventListener("click", async (event) => {
   } else if (action === "restore") {
     await mutate("restore", [target.dataset.id ?? ""]);
     return;
-  } else if (action === "origin" || action === "activity-session") {
+  } else if (action === "project-open" || action === "project-index") {
+    const previousRoot = projectRoot;
+    projectRoot = action === "project-open" ? target.dataset.id : undefined;
+    projectPage = undefined;
+    projectOffset = 0;
+    projectNoteOffset = 0;
+    projectDetailScroll = 0;
+    projectWindowScroll.detail = 0;
+    await refreshProjects();
+    if (view === "activity") {
+      if (projectRoot !== undefined) {
+        document
+          .getElementById("project-title")
+          ?.focus({ preventScroll: true });
+      } else {
+        root
+          .querySelector<HTMLElement>(
+            `[data-action="project-open"][data-id="${CSS.escape(previousRoot ?? "")}"]`,
+          )
+          ?.focus({ preventScroll: true });
+      }
+    }
+    return;
+  } else if (
+    action === "project-sessions-page" ||
+    action === "project-notes-page"
+  ) {
+    const offset = Number(target.dataset.offset);
+    if (action === "project-sessions-page") projectOffset = offset;
+    else projectNoteOffset = offset;
+    await refreshProjects();
+    if (view === "activity")
+      document.getElementById(action + "-heading")?.focus();
+    return;
+  } else if (action === "project-retry") {
+    await refreshProjects();
+    return;
+  } else if (action === "project-copy" && projectPage?.latest) {
+    try {
+      const session = projectPage.latest;
+      await copyText(
+        commandFor(session) || session.title || session.session_id,
+      );
+      notice = t(commandFor(session) ? "copied" : "projectIdentifierCopied");
+    } catch {
+      error = t("clipboardError");
+    }
+  } else if (action === "project-session") {
+    projectReaderOrigin = target.id;
+    openItem(
+      target.dataset.id ?? "",
+      target.dataset.position === undefined
+        ? undefined
+        : Number(target.dataset.position),
+      catalog.paged ? target.dataset.note : undefined,
+      catalog.paged ? target.dataset.version : undefined,
+    );
+    document
+      .querySelector<HTMLElement>(".project-reader [data-action=close-detail]")
+      ?.focus();
+    return;
+  } else if (action === "origin") {
     view = "sessions";
     clearFilters();
     void fetchSessions({ reset: true });
@@ -984,6 +1187,16 @@ document.addEventListener("keydown", (event) => {
     readingMode = false;
     render();
     root.querySelector<HTMLElement>('[data-action="reading-mode"]')?.focus();
+    return;
+  }
+  if (
+    event.key === "Escape" &&
+    view === "activity" &&
+    detailId &&
+    !root.querySelector("dialog[open]")
+  ) {
+    event.preventDefault();
+    closeProjectReader();
     return;
   }
   if (

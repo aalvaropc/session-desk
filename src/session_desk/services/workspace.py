@@ -16,6 +16,8 @@ from ..sessions import SessionStore
 
 PAGE_SIZE = 50
 MESSAGE_PAGE_SIZE = 40
+PROJECT_PAGE_SIZE = 10
+CONTEXT_EXCERPT_SIZE = 600
 IMPORT_BATCH_SIZE = 25
 IMPORT_BATCH_SECONDS = 1.0
 
@@ -105,7 +107,8 @@ class Workspace:
                 source_text_hash TEXT NOT NULL,
                 title TEXT NOT NULL,
                 body TEXT NOT NULL,
-                updated_at INTEGER NOT NULL
+                updated_at INTEGER NOT NULL,
+                project_path TEXT
             );
         """)
         try:
@@ -140,6 +143,25 @@ class Workspace:
 
         self.rows = self.snapshots(
             {row["id"]: row for row in self.db.execute("SELECT * FROM indexed_session")}
+        )
+
+        with self.db:
+            columns = {row["name"] for row in self.db.execute("PRAGMA table_info(note)")}
+            if "project_path" not in columns:
+                self.db.execute("ALTER TABLE note ADD COLUMN project_path TEXT")
+            self.backfill_note_projects(self.rows)
+
+    def backfill_note_projects(self, rows: dict[str, Session]) -> None:
+        identifiers = self.db.execute(
+            "SELECT DISTINCT session_id FROM note WHERE project_path IS NULL"
+        ).fetchall()
+        self.db.executemany(
+            "UPDATE note SET project_path = ? WHERE session_id = ? AND project_path IS NULL",
+            (
+                (rows[item[0]].project_path, item[0])
+                for item in identifiers
+                if item[0] in rows and rows[item[0]].project_path
+            ),
         )
 
     @staticmethod
@@ -249,6 +271,7 @@ class Workspace:
                 progress(len(rows), len(rows))
             if checkpoint is not None:
                 checkpoint()
+            self.backfill_note_projects(rows)
             self.db.execute("DELETE FROM pending_initial_import")
             with publish(self, list(rows.values())) if publish is not None else nullcontext():
                 self.db.commit()
@@ -432,20 +455,112 @@ class Workspace:
                 (identifier, MESSAGE_PAGE_SIZE, offset),
             )
         ]
-        references = self.db.execute(
-            """SELECT (SELECT max(position) FROM message WHERE session_id = ? AND role = 'user'),
-                      (SELECT max(position) FROM message WHERE session_id = ? AND role = 'assistant')""",
-            (identifier, identifier),
-        ).fetchone()
+        return {
+            "messages": messages,
+            "total": count,
+            "offset": offset,
+            "context": self.session_context(identifier),
+        }
+
+    def session_context(
+        self, identifier: str, limit: int | None = None
+    ) -> dict[str, dict[str, Any]]:
         context = {}
-        for role, position in zip(("user", "assistant"), references):
-            if position is not None:
-                text = self.db.execute(
-                    "SELECT text FROM message WHERE session_id = ? AND position = ?",
-                    (identifier, position),
-                ).fetchone()[0]
-                context[role] = {"position": position, "text": text}
-        return {"messages": messages, "total": count, "offset": offset, "context": context}
+        for role in ("user", "assistant"):
+            message = self.db.execute(
+                """SELECT position, CASE WHEN ? IS NULL THEN text ELSE substr(text, 1, ?) END AS text
+                   FROM message WHERE session_id = ? AND role = ?
+                   ORDER BY position DESC LIMIT 1""",
+                (limit, (limit or 0) + 1, identifier, role),
+            ).fetchone()
+            if message is not None:
+                value = dict(message)
+                if limit is not None and len(value["text"]) > limit:
+                    value["text"] = value["text"][:limit] + "…"
+                context[role] = value
+        return context
+
+    def project_notes(self, scope: str, grep: bool, visible_ids: set[str]) -> list[sqlite3.Row]:
+        return [
+            row
+            for row in self.db.execute(
+                "SELECT id, session_id, project_path FROM note WHERE project_path IS NOT NULL "
+                "ORDER BY updated_at DESC, id"
+            )
+            if (not scope or scope.casefold() in row["project_path"].casefold())
+            and (not grep or row["session_id"] in visible_ids)
+        ]
+
+    def projects(self, scope: str, grep: bool) -> list[dict[str, Any]]:
+        rows = self.scoped_rows(scope, grep)
+        roots: dict[str, tuple[int, str] | None] = {
+            os.path.normcase(os.path.normpath(row.project_path)) if row.project_path else "": None
+            for row in rows
+        }
+        roots.update(
+            (os.path.normcase(os.path.normpath(note["project_path"])), None)
+            for note in self.project_notes(scope, grep, {row.id for row in rows})
+        )
+        for row in sorted(rows, key=lambda row: (-row.timestamp, row.id)):
+            path = os.path.normcase(os.path.normpath(row.project_path)) if row.project_path else ""
+            if not roots[path]:
+                roots[path] = (row.timestamp, row.updated_at)
+            if path:
+                for parent in map(str, Path(path).parents):
+                    if parent in roots and not roots[parent] and project_contains(parent, path):
+                        roots[parent] = (row.timestamp, row.updated_at)
+        return [
+            {"path": path, "updated_at": stamp[1] if stamp else ""}
+            for path, stamp in sorted(
+                roots.items(), key=lambda root: (-(root[1][0] if root[1] else 0), root[0])
+            )
+        ]
+
+    def project_detail(
+        self, root: str, offset: int, note_offset: int, scope: str, grep: bool
+    ) -> dict[str, Any]:
+        visible = self.scoped_rows(scope, grep)
+        rows = sorted(
+            (
+                row
+                for row in visible
+                if (project_contains(root, row.project_path) if root else not row.project_path)
+            ),
+            key=lambda row: (-row.timestamp, row.id),
+        )
+        latest = rows[0] if rows else None
+        readable = next((row for row in rows if row.has_transcript and row.message_count), None)
+        visible_ids = {row.id for row in rows}
+        note_ids = [
+            row["id"]
+            for row in self.project_notes(scope, grep, visible_ids)
+            if root and project_contains(root, row["project_path"])
+        ]
+        note_page = note_ids[note_offset : note_offset + PROJECT_PAGE_SIZE]
+        notes = []
+        for identifier in note_page:
+            row = self.db.execute("SELECT * FROM note WHERE id = ?", (identifier,)).fetchone()
+            note = self.note_payload(row)
+            note["source_available"] = (
+                note["source_available"] and note["session_id"] in visible_ids
+            )
+            if len(note["body"]) > 240:
+                note["body"] = note["body"][:240] + "…"
+            notes.append(note)
+        return {
+            "latest": self.session_detail(latest.id) if latest else None,
+            "readable": readable.to_dict()
+            if readable and latest and not latest.has_transcript
+            else None,
+            "context": self.session_context(latest.id, CONTEXT_EXCERPT_SIZE)
+            if latest and latest.has_transcript
+            else {},
+            "sessions": {
+                "items": [row.to_dict() for row in rows[offset : offset + PROJECT_PAGE_SIZE]],
+                "total": len(rows),
+            },
+            "notes": {"items": notes, "total": len(note_ids)},
+        }
 
     def activity(self, days: int, provider: str, project: str, grep: bool) -> list[dict[str, Any]]:
         cutoff = time.time() - days * 86400
@@ -477,16 +592,24 @@ class Workspace:
             hashlib.sha256((row["role"] + "\n" + row["text"]).encode()).hexdigest() if row else None
         )
 
+    def note_payload(self, row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        source = item.pop("source_text_hash")
+        item["source_available"] = self.source_hash(item["session_id"], item["position"]) == source
+        return item
+
+    def note_source_is_current(self, note_id: str, identifier: str, position: int) -> bool:
+        note = self.db.execute(
+            "SELECT source_text_hash FROM note WHERE id = ? AND session_id = ? AND position = ?",
+            (note_id, identifier, position),
+        ).fetchone()
+        return note is not None and self.source_hash(identifier, position) == note[0]
+
     def notes(self) -> list[dict[str, Any]]:
-        notes = []
-        for row in self.db.execute("SELECT * FROM note ORDER BY updated_at DESC, id"):
-            item = dict(row)
-            source = item.pop("source_text_hash")
-            item["source_available"] = (
-                self.source_hash(item["session_id"], item["position"]) == source
-            )
-            notes.append(item)
-        return notes
+        return [
+            self.note_payload(row)
+            for row in self.db.execute("SELECT * FROM note ORDER BY updated_at DESC, id")
+        ]
 
     def save_note(
         self, note_id: str | None, identifier: str, position: int, title: str, body: str
@@ -505,7 +628,20 @@ class Workspace:
                     raise ValueError("Message is no longer available")
                 note_id = uuid.uuid4().hex
                 self.db.execute(
-                    "INSERT INTO note VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (note_id, identifier, position, digest, title, body, int(time.time())),
+                    """INSERT INTO note
+                    (id, session_id, position, source_text_hash, title, body, updated_at, project_path)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        note_id,
+                        identifier,
+                        position,
+                        digest,
+                        title,
+                        body,
+                        int(time.time()),
+                        self.rows[identifier].project_path or None,
+                    ),
                 )
-        return next(note for note in self.notes() if note["id"] == note_id)
+        return self.note_payload(
+            self.db.execute("SELECT * FROM note WHERE id = ?", (note_id,)).fetchone()
+        )
