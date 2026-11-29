@@ -29,10 +29,11 @@ await build({
 });
 
 await build({
-  entryPoints: ["frontend/state.ts"],
+  entryPoints: ["frontend/state.ts", "frontend/analysis.ts"],
   bundle: true,
   format: "esm",
   target: "es2020",
   legalComments: "none",
-  outfile: "tests/.compiled/state.mjs",
+  outdir: "tests/.compiled",
+  outExtension: { ".js": ".mjs" },
 });

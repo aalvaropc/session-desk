@@ -12,7 +12,9 @@ from pathlib import Path
 from typing import Any, Callable, ContextManager
 
 from ..models import Message, Session
+from ..providers.antigravity import present_message, request_text, user_request
 from ..sessions import SessionStore
+from .project_activity import ProjectPeriod
 
 PAGE_SIZE = 50
 MESSAGE_PAGE_SIZE = 40
@@ -278,10 +280,11 @@ class Workspace:
                 self.rows = rows
 
     def write_session(self, row: Session, messages: list[Message], latest: float) -> None:
+        first = next((message["text"] for message in messages if message["role"] == "user"), "")
         stats = {
-            "first_message": next(
-                (message["text"][:300] for message in messages if message["role"] == "user"), ""
-            ),
+            "first_message": (request_text(first) if row.provider == "antigravity" else first)[
+                :300
+            ],
             "latest": latest,
             "count": len(messages),
             "prompts": sum(message["role"] == "user" for message in messages),
@@ -319,11 +322,25 @@ class Workspace:
             row.updated_at = datetime.datetime.fromtimestamp(latest).astimezone().isoformat()
             row.activity_source = "recorded"
 
+    def session_payload(self, row: Session) -> dict[str, Any]:
+        data = row.to_dict()
+        if row.provider == "antigravity" and row.first_message.startswith("<USER_REQUEST>"):
+            message = self.db.execute(
+                "SELECT text FROM message WHERE session_id = ? AND role = 'user' ORDER BY position LIMIT 1",
+                (row.id,),
+            ).fetchone()
+            if message:
+                data["first_message"] = request_text(message[0])[:300]
+        return data
+
     def session_detail(self, identifier: str) -> dict[str, Any]:
         review = self.db.execute(
             "SELECT state FROM review WHERE session_id = ?", (identifier,)
         ).fetchone()
-        return {**self.rows[identifier].to_dict(), "review": review[0] if review else "pending"}
+        return {
+            **self.session_payload(self.rows[identifier]),
+            "review": review[0] if review else "pending",
+        }
 
     def set_reviews(self, values: dict[str, str], *, migrate: bool = False) -> None:
         operation = "INSERT OR IGNORE" if migrate else "INSERT OR REPLACE"
@@ -379,7 +396,7 @@ class Workspace:
         return {
             "sessions": [
                 {
-                    **row.to_dict(),
+                    **self.session_payload(row),
                     "hit": snippets.get(row.id),
                     "review": reviews.get(row.id, "pending"),
                 }
@@ -420,16 +437,34 @@ class Workspace:
         placeholders = ", ".join("?" for _ in matches)
         if not matches:
             return {}
-        return {
-            row["session_id"]: {
+        snippets = {}
+        for row in self.db.execute(
+            f"SELECT session_id, position, role, text FROM message WHERE rowid IN ({placeholders})",
+            matches,
+        ):
+            identifier = row["session_id"]
+            text = row["text"]
+            if self.rows[identifier].provider == "antigravity" and row["role"] == "user":
+                presentation = user_request(text)
+                if presentation is not None:
+                    visible = presentation["text"]
+                    matches_visible = needle in normalized(visible)
+                    if matches_visible:
+                        text = visible
+                    else:
+                        text = next(
+                            (
+                                block["text"]
+                                for block in presentation["metadata"]
+                                if needle in normalized(block["text"])
+                            ),
+                            text,
+                        )
+            snippets[identifier] = {
                 "position": row["position"],
-                "snippet": result_snippet(row["text"], needle),
+                "snippet": result_snippet(text, needle),
             }
-            for row in self.db.execute(
-                f"SELECT session_id, position, text FROM message WHERE rowid IN ({placeholders})",
-                matches,
-            )
-        }
+        return snippets
 
     def full_messages(self, identifier: str) -> list[Message]:
         return [
@@ -455,6 +490,10 @@ class Workspace:
                 (identifier, MESSAGE_PAGE_SIZE, offset),
             )
         ]
+        if self.rows[identifier].provider == "antigravity":
+            messages = [
+                dict(present_message(message["role"], message["text"])) for message in messages
+            ]
         return {
             "messages": messages,
             "total": count,
@@ -465,16 +504,24 @@ class Workspace:
     def session_context(
         self, identifier: str, limit: int | None = None
     ) -> dict[str, dict[str, Any]]:
+        antigravity = self.rows[identifier].provider == "antigravity"
         context = {}
         for role in ("user", "assistant"):
             message = self.db.execute(
                 """SELECT position, CASE WHEN ? IS NULL THEN text ELSE substr(text, 1, ?) END AS text
                    FROM message WHERE session_id = ? AND role = ?
                    ORDER BY position DESC LIMIT 1""",
-                (limit, (limit or 0) + 1, identifier, role),
+                (
+                    None if antigravity and role == "user" else limit,
+                    (limit or 0) + 1,
+                    identifier,
+                    role,
+                ),
             ).fetchone()
             if message is not None:
                 value = dict(message)
+                if antigravity and role == "user":
+                    value["text"] = request_text(value["text"])
                 if limit is not None and len(value["text"]) > limit:
                     value["text"] = value["text"][:limit] + "…"
                 context[role] = value
@@ -517,7 +564,13 @@ class Workspace:
         ]
 
     def project_detail(
-        self, root: str, offset: int, note_offset: int, scope: str, grep: bool
+        self,
+        root: str,
+        offset: int,
+        note_offset: int,
+        scope: str,
+        grep: bool,
+        period: ProjectPeriod | None = None,
     ) -> dict[str, Any]:
         visible = self.scoped_rows(scope, grep)
         rows = sorted(
@@ -547,17 +600,22 @@ class Workspace:
             if len(note["body"]) > 240:
                 note["body"] = note["body"][:240] + "…"
             notes.append(note)
+        activity, sessions = period.summarize(rows) if period else (None, rows)
         return {
             "latest": self.session_detail(latest.id) if latest else None,
-            "readable": readable.to_dict()
+            "readable": self.session_payload(readable)
             if readable and latest and not latest.has_transcript
             else None,
             "context": self.session_context(latest.id, CONTEXT_EXCERPT_SIZE)
             if latest and latest.has_transcript
             else {},
+            "activity": activity,
             "sessions": {
-                "items": [row.to_dict() for row in rows[offset : offset + PROJECT_PAGE_SIZE]],
-                "total": len(rows),
+                "items": [
+                    self.session_payload(row)
+                    for row in sessions[offset : offset + PROJECT_PAGE_SIZE]
+                ],
+                "total": len(sessions),
             },
             "notes": {"items": notes, "total": len(note_ids)},
         }

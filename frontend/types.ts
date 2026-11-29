@@ -11,6 +11,13 @@ export type Language = "en" | "es";
 export interface ChatMessage {
   role: "user" | "assistant";
   text: string;
+  presentation?: {
+    text: string;
+    metadata: {
+      kind: "ADDITIONAL_METADATA" | "USER_SETTINGS_CHANGE";
+      text: string;
+    }[];
+  };
 }
 export interface Session {
   id: string;
@@ -144,7 +151,24 @@ export interface ProjectPage<T> {
   items: T[];
   total: number;
 }
+export type ActivityRange = 7 | 30;
+export type ActivityProvider = Provider | "all";
+
+export interface ProjectPeriod {
+  boundaries: number[];
+  day: number | null;
+  provider: ActivityProvider;
+}
+export interface ProjectActivity {
+  days: { start: number; count: number }[];
+  providers: Record<Provider, number>;
+  file_dates: number;
+  total: number;
+  selected_day: number | null;
+  selected_provider: ActivityProvider;
+}
 export interface ProjectDetail {
+  activity: ProjectActivity | null;
   latest: Session | null;
   readable: Session | null;
   context: ConversationPage["context"];

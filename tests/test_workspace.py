@@ -72,6 +72,62 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(self.store.trash([cli.id], {cli.id: cli.version}).errors)
         self.assertEqual(before, path.read_bytes())
 
+    def test_antigravity_envelope_is_formatted_without_changing_source(self):
+        from session_desk.services.workspace import Workspace
+
+        path = self.antigravity("antigravity-cli")
+        raw = (
+            "<USER_REQUEST>\nInvestigate the activity graph.\n\n"
+            "```xml\n</USER_REQUEST>\n```\n</USER_REQUEST>\n"
+            "<ADDITIONAL_METADATA>\nLocal time 09:00\n</ADDITIONAL_METADATA>\n"
+            "<USER_SETTINGS_CHANGE>\nModel changed\n</USER_SETTINGS_CHANGE>"
+        )
+        path.write_text(json.dumps({"type": "USER_INPUT", "content": raw}) + "\n", encoding="utf-8")
+        index = self.root / "envelope.sqlite3"
+        with Workspace(self.store, index) as workspace:
+            workspace.refresh()
+            row = next(iter(workspace.rows.values()))
+            identifier = row.id
+            workspace.save_note(None, identifier, 0, "Graph decision", "Check the source")
+            row.first_message = raw[:300]
+            workspace.db.execute(
+                "UPDATE indexed_session SET first_message = ?, snapshot = ? WHERE id = ?",
+                (row.first_message, json.dumps(row.to_dict()), identifier),
+            )
+            workspace.db.commit()
+        with Workspace(self.store, index) as workspace:
+            page = workspace.message_page(identifier, 0)
+            message = page["messages"][0]
+            self.assertEqual(message["text"], raw)
+            self.assertEqual(
+                message["presentation"]["text"],
+                "Investigate the activity graph.\n\n```xml\n</USER_REQUEST>\n```",
+            )
+            self.assertEqual(
+                [block["text"] for block in message["presentation"]["metadata"]],
+                ["Local time 09:00", "Model changed"],
+            )
+            self.assertEqual(page["context"]["user"]["text"], message["presentation"]["text"])
+            result = workspace.page(query="activity graph")["sessions"][0]
+            self.assertEqual(result["hit"]["position"], 0)
+            self.assertTrue(result["first_message"].startswith("Investigate the activity graph."))
+            self.assertNotIn("<USER_REQUEST>", result["hit"]["snippet"])
+            self.assertTrue(workspace.notes()[0]["source_available"])
+            summary = workspace.project_detail(str(self.project), 0, 0, "", False)
+            self.assertEqual(summary["context"]["user"]["text"], message["presentation"]["text"])
+            self.assertEqual(workspace.full_messages(identifier)[0]["text"], raw)
+
+    def test_antigravity_incomplete_envelopes_and_literal_tags_stay_intact(self):
+        from session_desk.providers.antigravity import user_request
+
+        for text in (
+            "<USER_REQUEST>\nUnclosed",
+            "<USER_REQUEST>\nWrapped\n</USER_REQUEST>\nOrdinary text",
+            "```xml\n<USER_REQUEST>\nLiteral example\n</USER_REQUEST>\n```",
+            "A plain request",
+        ):
+            self.assertIsNone(user_request(text))
+
     def test_index_updates_and_survives_reopen(self):
         from session_desk.services.workspace import Workspace
 
@@ -217,6 +273,64 @@ class WorkspaceTests(unittest.TestCase):
             self.assertFalse(page["latest"]["has_transcript"])
             self.assertEqual(page["context"], {})
             self.assertEqual(page["readable"]["variant"], "cli")
+
+    def test_project_period_shares_session_totals_and_applies_combined_filters(self):
+        from session_desk.services.project_activity import ProjectPeriod
+        from session_desk.services.workspace import Workspace
+
+        self.antigravity("antigravity-cli")
+        self.antigravity("antigravity-ide", transcript=False)
+        claude = self.root / "claude" / "projects" / "synthetic"
+        claude.mkdir(parents=True)
+        (claude / "timeline.jsonl").write_text(
+            json.dumps(
+                {
+                    "type": "user",
+                    "cwd": str(self.project / "worktree"),
+                    "timestamp": "2026-11-27T14:00:00Z",
+                    "message": {"content": "Compare activity"},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        with Workspace(self.store) as workspace:
+            workspace.refresh()
+            rows = list(workspace.rows.values())
+            for row, stamp, source in zip(
+                sorted(rows, key=lambda row: (row.provider, row.variant or "")),
+                (1795507200, 1795507200 + 82_800, 1795507200 - 1),
+                ("file", "recorded", "recorded"),
+            ):
+                row.timestamp, row.activity_source = stamp, source
+            start = 1795507200
+            boundaries = (start, *(start + 82_800 + n * 86_400 for n in range(7)))
+            period = ProjectPeriod(boundaries)
+            root = str(self.project)
+            page = workspace.project_detail(root, 0, 0, "", False, period)
+            activity = page["activity"]
+            self.assertEqual([day["count"] for day in activity["days"]], [1, 1, 0, 0, 0, 0, 0])
+            self.assertEqual(activity["providers"], {"claude": 0, "codex": 0, "antigravity": 2})
+            self.assertEqual(activity["file_dates"], 1)
+            self.assertEqual(page["sessions"]["total"], 2)
+            filtered = workspace.project_detail(
+                root, 0, 0, "", False, ProjectPeriod(boundaries, boundaries[1], "antigravity")
+            )
+            self.assertEqual(filtered["sessions"]["total"], 1)
+            self.assertEqual(filtered["sessions"]["items"][0]["variant"], "ide")
+            empty = workspace.project_detail(
+                root, 0, 0, "", False, ProjectPeriod(boundaries, boundaries[1], "codex")
+            )
+            self.assertEqual(empty["sessions"]["total"], 0)
+            self.assertEqual(empty["latest"]["id"], page["latest"]["id"])
+            self.assertEqual(empty["activity"]["total"], 2)
+            future_bounds = tuple(stamp + 30 * 86_400 for stamp in boundaries)
+            future = workspace.project_detail(root, 0, 0, "", False, ProjectPeriod(future_bounds))
+            self.assertEqual(future["activity"]["total"], 0)
+            self.assertEqual(future["activity"]["file_dates"], 0)
+            self.assertEqual(future["latest"]["id"], page["latest"]["id"])
+        with self.assertRaises(ValueError):
+            ProjectPeriod(boundaries, boundaries[-1])
 
     def test_project_note_migrates_existing_database_twice(self):
         from session_desk.services.workspace import Workspace

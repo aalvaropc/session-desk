@@ -2389,3 +2389,175 @@ dialog p {
 .project-sheet > header {
   padding-top: 0;
 }
+
+.activity-controls,
+.activity-filters,
+.activity-summary {
+  display: flex;
+  gap: 8px 16px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.activity-controls {
+  justify-content: space-between;
+}
+
+.activity-controls h3 {
+  margin: 0;
+}
+
+.activity-filters {
+  gap: 5px;
+}
+
+.activity-summary {
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.activity-summary strong {
+  color: var(--ink);
+}
+
+.activity-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(36px, 1fr));
+  gap: 2px;
+  overflow-x: auto;
+  padding: 4px;
+  margin: 9px -4px;
+  scrollbar-width: thin;
+}
+
+.activity-days[data-range="30"] {
+  grid-template-columns: repeat(30, minmax(27px, 1fr));
+}
+
+.activity-days button {
+  display: grid;
+  gap: 4px;
+  grid-template-rows: 74px auto;
+  place-items: center;
+  padding: 4px 0;
+  font-size: 11px;
+  color: var(--muted);
+  border-radius: 4px;
+}
+
+.activity-days button:disabled {
+  opacity: 1;
+}
+
+.activity-bar-slot {
+  position: relative;
+  width: 70%;
+  height: 100%;
+  border-bottom: 1px solid var(--line);
+}
+
+.activity-bar {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 74px;
+  height: 18px;
+  transform: translate(-50%, -50%) rotate(-90deg);
+  appearance: none;
+  border: 0;
+  color: var(--accent);
+  background: transparent;
+  opacity: 0.67;
+}
+
+.activity-bar::-webkit-progress-bar {
+  background: transparent;
+}
+
+.activity-bar::-webkit-progress-value {
+  background: currentColor;
+  border-radius: 0 3px 3px 0;
+}
+
+.activity-bar::-moz-progress-bar {
+  background: currentColor;
+  border-radius: 0 3px 3px 0;
+}
+
+.activity-days button[aria-pressed="true"] .activity-bar {
+  opacity: 1;
+}
+
+.project-activity button[aria-pressed="true"],
+.project-activity button:not(:disabled):hover {
+  background: var(--selected);
+  color: var(--accent);
+}
+
+.project-activity .secondary {
+  min-height: 40px;
+  padding: 5px 9px;
+}
+
+.project-activity details {
+  margin-top: 16px;
+  color: var(--muted);
+}
+
+.project-activity summary {
+  width: fit-content;
+  padding: 6px 0;
+  cursor: pointer;
+}
+
+.project-activity table {
+  margin-top: 8px;
+  width: min(100%, 360px);
+  border-collapse: collapse;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.project-activity th,
+.project-activity td {
+  border-bottom: 1px solid var(--line);
+  padding: 6px 8px;
+}
+
+.project-activity td,
+.project-activity thead th:last-child {
+  text-align: right;
+}
+
+#project-sessions-page-heading > span {
+  margin-inline-start: 5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.message-source {
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.message-source summary {
+  width: fit-content;
+  padding-block: 5px;
+  cursor: pointer;
+}
+
+.message-metadata {
+  margin-block: 8px;
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid var(--line);
+}
+
+.message-source-text {
+  margin: 4px 0;
+  color: var(--ink);
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

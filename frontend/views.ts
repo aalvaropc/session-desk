@@ -1,5 +1,7 @@
 import type {
   Bootstrap,
+  ChatMessage,
+  ProjectActivity,
   ProjectDetail,
   ProjectSummary,
   ConversationState,
@@ -276,6 +278,38 @@ export function workspaceMarkup(state: ViewState): string {
     session.variant
       ? { cli: "CLI", app: "App", ide: "IDE" }[session.variant]
       : "";
+  function messageMarkup(message: ChatMessage, active: boolean): string {
+    const renderText = active ? highlighted : esc;
+    const presentation = message.presentation;
+    if (!presentation)
+      return `<div class="message-text">${renderText(message.text)}</div>`;
+    const normalize = (value: string): string =>
+      value.trim().toLocaleLowerCase().replace(/\s+/g, " ");
+    const query = normalize(filters.query);
+    const providerHit =
+      active &&
+      !!query &&
+      normalize(message.text).includes(query) &&
+      !normalize(presentation.text).includes(query);
+    const showOriginal =
+      providerHit &&
+      !presentation.metadata.some(({ text }) =>
+        normalize(text).includes(query),
+      );
+    const original = `<pre class="message-source-text">${renderText(message.text)}</pre>`;
+    return `<div class="message-text">${renderText(presentation.text)}</div>
+      <details class="message-source" ${providerHit ? "open" : ""}>
+        <summary>${t(presentation.metadata.length ? "providerMetadata" : "originalMessage")}</summary>
+        ${presentation.metadata
+          .map(
+            (block) =>
+              `<div class="message-metadata"><strong>${t(block.kind === "USER_SETTINGS_CHANGE" ? "settingsChange" : "additionalMetadata")}</strong>
+            <pre class="message-source-text">${renderText(block.text)}</pre></div>`,
+          )
+          .join("")}
+        ${presentation.metadata.length ? `<details ${showOriginal ? "open" : ""}><summary>${t("originalMessage")}</summary>${original}</details>` : original}
+      </details>`;
+  }
   function conversationMarkup(session: Session): string {
     if (session.has_transcript === false)
       return `<p class="muted">${t("metadataOnly")}</p>`;
@@ -299,7 +333,7 @@ export function workspaceMarkup(state: ViewState): string {
           <header><span class="message-number">#${position + 1}</span><strong>${message.role === "user" ? t("you") : providerLabel(session.provider)}</strong>
             <div class="message-actions">${catalog.mode !== "static" ? button("note-add", noteLabel, "memory", `class="icon-button" title="${esc(noteLabel)}" data-position="${position}" ${disabled()}`) : ""}${button("copy-message", copyLabel, didCopy ? "check" : "copy", `class="icon-button" title="${esc(copyLabel)}" data-position="${position}"`)}</div>
           </header>
-          <div class="message-text">${active ? highlighted(message.text) : esc(message.text)}</div>
+          ${messageMarkup(message, active)}
         </article>`;
       })
       .join("");
@@ -513,6 +547,69 @@ export function workspaceMarkup(state: ViewState): string {
       <div class="project-reader-links">${projectSessionButton(session, t("projectOpenSession"), "latest")}${page.readable ? projectSessionButton(page.readable, t("projectOpenReadable"), "readable") : ""}</div>
     </section>`;
   }
+  function projectActivityMarkup(activity: ProjectActivity): string {
+    const format = new Intl.NumberFormat(language);
+    const tick = new Intl.DateTimeFormat(language, { day: "numeric" });
+    const max = Math.max(1, ...activity.days.map((day) => day.count));
+    const days = activity.days.length;
+    const interval = `${date(activity.days[0].start)} – ${date(activity.days[days - 1].start)}`;
+    const dayButtons = activity.days
+      .map(({ start, count }) => {
+        const label = `${date(start)} · ${format.format(count)} ${t("conversations")}`;
+        return `<button type="button" id="activity-day-${start}" data-action="activity-day" data-day="${start}" aria-label="${esc(label)}" title="${esc(label)}" aria-pressed="${activity.selected_day === start}" ${count === 0 ? "disabled" : ""}>
+        <span class="activity-bar-slot" aria-hidden="true"><progress class="activity-bar" max="${max}" value="${count}"></progress></span>
+        <span aria-hidden="true">${tick.format(start * 1000)}</span>
+      </button>`;
+      })
+      .join("");
+    const totals = (["claude", "codex", "antigravity"] as const)
+      .map(
+        (provider) =>
+          `<button type="button" id="activity-provider-${provider}" class="secondary" data-action="activity-provider" data-provider="${provider}" aria-pressed="${activity.selected_provider === provider}" ${activity.providers[provider] === 0 ? "disabled" : ""}>
+        ${providerBadge(provider)}<strong>${format.format(activity.providers[provider])}</strong>
+      </button>`,
+      )
+      .join("");
+    return `<section class="project-activity" aria-labelledby="activity-metric">
+      <div class="activity-controls">
+        <h3 id="activity-metric">${t("activityMetric")}</h3>
+        <div class="activity-filters" role="group" aria-label="${t("activityRange")}">${(
+          [7, 30] as const
+        )
+          .map((range) =>
+            button(
+              "activity-range",
+              t(range === 7 ? "days7" : "days30"),
+              undefined,
+              `class="secondary" id="activity-range-${range}" data-range="${range}" aria-pressed="${days === range}"`,
+            ),
+          )
+          .join("")}</div>
+      </div>
+      <p class="activity-summary"><span>${interval}</span><span><strong>${format.format(activity.total)}</strong> ${t("conversations")}</span>
+        <span>${format.format(activity.file_dates)} ${t("activityFileDates")}</span></p>
+      <div class="activity-days" data-range="${days}" role="group" aria-label="${t("activityMetric")}">${dayButtons}</div>
+      <div class="activity-controls activity-controls-secondary">
+        ${button("activity-day", t("activityAllDays"), undefined, `class="secondary" id="activity-all-days" aria-pressed="${activity.selected_day === null}"`)}
+        <div class="activity-filters" role="group" aria-label="${t("provider")}">
+          ${button("activity-provider", t("allProviders"), undefined, `class="secondary" id="activity-all-providers" data-provider="all" aria-pressed="${activity.selected_provider === "all"}"`)}
+          ${totals}
+        </div>
+      </div>
+      <details id="project-activity-values">
+        <summary>${t("activityDataTable")}</summary>
+        <table aria-label="${t("activityMetric")}">
+          <thead><tr><th scope="col">${t("activityDate")}</th><th scope="col">${t("projectRecent")}</th></tr></thead>
+          <tbody>${activity.days
+            .map(
+              ({ start, count }) =>
+                `<tr><th scope="row">${date(start)}</th><td>${format.format(count)}</td></tr>`,
+            )
+            .join("")}</tbody>
+        </table>
+      </details>
+    </section>`;
+  }
   function activityMarkup(): string {
     if (detailId)
       return `<div class="work-area project-reader">${activeSession ? detail() : `<div class="project-scroll" role="status">${button("close-detail", t("projectReaderBack"), "back", 'class="text-button"')}<p>${t("loadingConversation")}</p></div>`}</div>`;
@@ -562,7 +659,9 @@ export function workspaceMarkup(state: ViewState): string {
         }
         ${projectPager("project-notes-page", projectNoteOffset, page.notes.total)}
       </section>
-      <section aria-labelledby="project-sessions-page-heading"><h3 id="project-sessions-page-heading" tabindex="-1">${t("projectRecent")}</h3>
+      ${page.activity ? projectActivityMarkup(page.activity) : ""}
+      <section aria-labelledby="project-sessions-page-heading"><h3 id="project-sessions-page-heading" tabindex="-1">${t("projectRecent")} <span class="muted" aria-live="polite">${page.sessions.total.toLocaleString(language)}</span></h3>
+        ${page.sessions.items.length ? "" : `<p class="muted">${t(page.activity ? "activityNoSessions" : "projectNoSessions")}</p>`}
         <ul class="project-rows">${page.sessions.items
           .map(
             (

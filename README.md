@@ -1,81 +1,108 @@
 # Session Desk
 
-A local workspace for Claude Code, Codex, and Antigravity conversations. Find a message,
-recover context for your next session, and keep useful decisions as linked notes.
-Your data stays on your computer.
+Session Desk is a local workspace for Claude Code, Codex and Antigravity
+conversations. Find a message, pick up a project and keep useful decisions as
+linked notes. The live workspace and its search index stay on your computer.
 
-[Open the synthetic demo](https://aalvaropc.github.io/session-desk/)
-
-![Session Desk workspace](docs/screenshots/workspace.png)
+[Try the synthetic demo](https://aalvaropc.github.io/session-desk/)
 
 ## Get started
 
-Requires Python 3.9+ and [uv](https://docs.astral.sh/uv/).
+You'll need Python 3.9 or later and [uv](https://docs.astral.sh/uv/).
 
 ```sh
 uv tool install git+https://github.com/aalvaropc/session-desk.git
 session-desk start --open
 ```
 
-The server keeps running after you close the terminal. Manage it with `session-desk status` and `session-desk stop`. It listens on `127.0.0.1` and does not start automatically after a reboot.
+`start` runs Session Desk in the background and prints its URL. If the browser
+doesn't open, open the printed URL directly. The default address is
+`http://127.0.0.1:8765`. Use `session-desk status` to find it again and
+`session-desk stop` to shut down the managed server. Use `--port 0` with
+`start` or `--serve` to let the OS choose an available port.
 
-From a source checkout, use `uv run session-desk start --open`. To explore without reading your files, run `uv run session-desk start --demo --open` and stop the current instance first if needed.
+To try the synthetic workspace in the foreground while your regular instance is
+running, use a separate port.
 
-## What it does
+```sh
+session-desk --demo --serve --port 0
+```
 
-- Searches complete readable conversations, shows a match preview, and jumps to the message.
-- Copies a resume command or a Markdown brief with the last request, last reply, project, and branch where available.
-- Open Activity and choose a project to see its latest session, resume context, linked notes and paginated sessions. The project includes sessions in subdirectories and worktrees under its root.
-- Saves editable notes linked to a message and exports them to Markdown.
-- Moves Claude Code and Codex sessions and Claude project memories to recoverable trash.
-- Exports a read-only HTML snapshot with `session-desk --static -o sessions.html`.
+Open the printed address. Press Ctrl+C in that terminal to stop the demo.
 
-| Source | Default discovery | Continue | Recoverable trash |
+![Session Desk synthetic workspace showing the session list and conversation reader](docs/screenshots/workspace.png)
+
+[Dark reading mode](docs/screenshots/dark.png) · [Mobile reader](docs/screenshots/mobile.png) · [Project activity](docs/screenshots/activity.png)
+
+## Use the workspace
+
+- **Sessions** searches readable transcripts, titles, projects and session IDs.
+  Open a result to jump to a matching message. In the reader, copy individual
+  messages or save them as notes. Use **Resume context** for the latest request
+  and reply, or **Details** for the session ID, source file and timestamp.
+  On desktop, **Reading mode** gives the thread more space. Press Escape to
+  return to the previous layout.
+- **Activity** lists projects by latest activity. Open a project to see its
+  latest conversation, resume action, linked notes and session history. The
+  selected directory includes its subfolders and worktrees stored under it.
+  For the activity chart, choose 7 or 30 days. Each session counts once, on the
+  date of its latest activity in your browser's time zone. Select a day or a
+  provider to filter the session list. The chart reports how many sessions use
+  the file timestamp.
+- **Memories** lets you browse Claude project memories and edit or export
+  message-linked notes as Markdown. Open a note's source to return to the
+  original message when it is available.
+- **Trash** restores supported sessions and Claude project memories from
+  recoverable removal. The provider table shows which items can be removed
+  from Session Desk.
+
+## Providers
+
+| Source | Default location | Continue in the provider | Recoverable trash |
 | --- | --- | --- | --- |
-| Claude Code | `~/.claude` | `claude --resume` | Sessions and project memories |
-| Codex | `$CODEX_HOME` or `~/.codex` | `codex resume` | Sessions |
-| Antigravity CLI | `~/.gemini/antigravity-cli` | `agy --conversation` | — |
-| Antigravity App | `~/.gemini/antigravity` | Conversation search in the App | — |
-| Antigravity IDE | `~/.gemini/antigravity-ide` | History in the agent side panel | — |
+| Claude Code | `~/.claude` | Copy `claude --resume` | Sessions and project memories |
+| Codex | `$CODEX_HOME` or `~/.codex` | Copy `codex resume` | Sessions |
+| Antigravity CLI | `~/.gemini/antigravity-cli` | Copy `agy --conversation` | Read-only source |
+| Antigravity App | `~/.gemini/antigravity` | Copy the title or ID and search in the App | Read-only source |
+| Antigravity IDE | `~/.gemini/antigravity-ide` | Copy the title or ID and find it in agent history | Read-only source |
 
-The project filter includes sessions in subfolders and in worktrees stored under the
-selected project. Claude subagent transcripts are auxiliary records and are grouped
-with their provider session history on disk.
+Use `--claude-home`, `--codex-home` or `--antigravity-home` to customize
+discovery. The Antigravity option points at the shared parent directory.
+Use `--project` to scope an entire launch to a project path substring.
 
-Antigravity reads the available JSONL and the summary database. Conversations whose text
-is stored only in an opaque native file appear as metadata. Session Desk opens
-Antigravity source files for reading. Use `--antigravity-home` to replace the shared
-parent directory.
+Session Desk reads Antigravity JSONL and conversation summaries. Some
+native conversations are available as metadata only. In readable transcripts,
+the reader shows the request from a recognized Antigravity wrapper and tucks
+timestamps and settings changes under **Antigravity metadata**. Expand
+**Original text** to inspect the source. **Copy message** and **Copy context**
+use the readable request.
 
-## Local storage
+## Local index and exports
 
-The live workspace keeps a searchable copy of readable messages under Session Desk's
-private local state directory. The saved catalog is available while Session Desk checks
-for changed transcripts in the background. Refresh starts another check, and the panel
-shows how many sessions are searchable during the update. On a fresh workspace,
-recent sessions become searchable in batches. A restart picks up from the last saved
-batch. Searches and reading stay available during later refreshes. Reviews, notes and trash changes resume after the update completes.
-Run `session-desk stop` and then `session-desk reindex` to rebuild the searchable copy.
-Pass the same custom provider roots when applicable. Reindex retains saved reviews and
-notes. HTML exports can contain private text and include conversation previews.
+Session Desk stores a rebuildable SQLite search index alongside your saved notes
+and review states. Recent sessions become available in batches on the first
+import. During later updates, search and reading use the saved catalog while the
+background scan checks for changes. The panel shows progress until edits to
+notes, reviews and provider files are available again.
+
+To rebuild the index, run `session-desk stop` and then `session-desk reindex`.
+Pass the same custom provider roots you use at launch. Reindex keeps saved notes
+and review states.
+
+To open an offline copy, export a read-only HTML snapshot and open the file in
+your browser.
+
+```sh
+session-desk --static -o sessions.html
+```
+
+Real-data snapshots can include private conversation excerpts and file paths.
+For a shareable sample, use `session-desk --demo --static -o demo.html`.
 
 ## Development
 
-```sh
-uv sync --group dev
-npm ci --ignore-scripts
-npm run build
-uv run python -m unittest discover -s tests
-npm run test:unit
-npm run test:e2e
-```
+Run `uv run session-desk start --open` from a source checkout to try its
+current code. After switching branches, stop and restart an existing managed
+instance to load the new backend.
 
-To build a standalone synthetic demo locally, run
-`uv run session-desk --demo --static -o demo.html` and open the resulting file. The
-**Publish synthetic demo** workflow deploys that same export. It runs on demand once
-GitHub Pages is configured to use GitHub Actions.
-
-The TypeScript interface is bundled into the Python package. See [architecture](docs/architecture.md), [contributing](CONTRIBUTING.md), and the [MIT license](LICENSE).
-
-For a synthetic performance baseline of the project catalog, run
-`PYTHONPATH=src uv run python scripts/benchmark-projects.py 1000 10000`.
+[Contributing and test commands](CONTRIBUTING.md) · [Architecture](docs/architecture.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)

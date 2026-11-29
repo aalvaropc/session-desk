@@ -11,12 +11,86 @@ from typing import Any, Callable, Iterator
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from ..models import Message, Session
+from ..models import Message, MessageMetadata, MessagePresentation, Session
 from .common import records, snippet, timestamp
 
 VARIANTS = {"cli": "antigravity-cli", "app": "antigravity", "ide": "antigravity-ide"}
 NATIVE_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 TRANSCRIPTS = ("transcript_full.jsonl", "transcript.jsonl")
+
+
+ENVELOPE_TAG = re.compile(r"<(USER_REQUEST|ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[ \t]*")
+CODE_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+
+
+def envelope_block(lines: list[str], start: int, tag: str) -> tuple[str, int] | None:
+    fence = ""
+    for index in range(start, len(lines)):
+        line = lines[index].rstrip("\r\n")
+        if not fence and line.rstrip(" \t") == f"</{tag}>":
+            content = "".join(lines[start:index])
+            return content.removesuffix("\r\n") if content.endswith(
+                "\r\n"
+            ) else content.removesuffix("\n"), index + 1
+        marker = CODE_FENCE.fullmatch(line)
+        if marker is None:
+            continue
+        run, tail = marker.groups()
+        if not fence:
+            fence = run
+        elif run.startswith(fence) and not tail.strip():
+            fence = ""
+    return None
+
+
+def user_request(text: str) -> MessagePresentation | None:
+    if not text.lstrip().startswith("<USER_REQUEST>"):
+        return None
+    lines = text.lstrip().splitlines(keepends=True)
+    position = 0
+    request: str | None = None
+    metadata: list[MessageMetadata] = []
+    while position < len(lines):
+        line = lines[position].rstrip("\r\n")
+        position += 1
+        if not line.strip():
+            continue
+        match = ENVELOPE_TAG.fullmatch(line)
+        if match is None:
+            return None
+        tag = match[1]
+        block = envelope_block(lines, position, tag)
+        if block is None:
+            return None
+        content, position = block
+        if tag == "USER_REQUEST":
+            if request is not None:
+                return None
+            request = content
+        elif request is not None:
+            metadata.append({"kind": tag, "text": content})
+        else:
+            return None
+    return {"text": request, "metadata": metadata} if request is not None else None
+
+
+def request_text(text: str) -> str:
+    presentation = user_request(text)
+    return presentation["text"] if presentation is not None else text
+
+
+def present_message(role: str, text: str, limit: int | None = None) -> Message:
+    message: Message = {"role": role, "text": text[:limit] if limit is not None else text}
+    presentation = user_request(text) if role == "user" else None
+    if presentation is not None:
+        if limit is not None:
+            if len(text) > limit:
+                message["text"] += "…"
+            for item in [presentation, *presentation["metadata"]]:
+                if len(item["text"]) > limit:
+                    item["text"] = item["text"][:limit] + "…"
+        message["presentation"] = presentation
+    return message
 
 
 def project_path(value: object) -> str:
@@ -172,7 +246,9 @@ def inspect_source(
             session_id=sid,
             provider="antigravity",
             title=title[:300] if isinstance(title, str) else "",
-            first_message=(first or (preview if isinstance(preview, str) else ""))[:300],
+            first_message=request_text(first or (preview if isinstance(preview, str) else ""))[
+                :300
+            ],
             project_path=project_path(info.get("workspace_uris")),
             file_path=str(source),
             branch="",
@@ -184,7 +260,7 @@ def inspect_source(
             if item.transcript and (previews or grep)
             else None,
             messages=[
-                {"role": message["role"], "text": message["text"][:600]}
+                present_message(message["role"], message["text"], limit=600)
                 for message in (messages[-10:] if previews else [])
             ],
             match=hit,

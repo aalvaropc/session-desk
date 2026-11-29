@@ -110,6 +110,7 @@ test("searches a saved transcript, copies context and creates a persistent linke
 
 test("opens Antigravity CLI, App and IDE and drills into activity", async ({
   page,
+  context,
 }) => {
   await page.goto("http://127.0.0.1:8768");
   await page.getByTestId("language-select").selectOption("en");
@@ -145,10 +146,59 @@ test("opens Antigravity CLI, App and IDE and drills into activity", async ({
   );
   await page.getByRole("button", { name: "Back to project" }).click();
   await expect(assistant).toBeFocused();
-  await page.getByRole("button", { name: "Trace a CLI command" }).click();
+  await expect(
+    page.getByRole("button", { name: "Trace a CLI command" }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Last 30 days" }).click();
+  const provider = page.locator("#activity-provider-antigravity");
+  await provider.click();
+  await expect(provider).toHaveAttribute("aria-pressed", "true");
+  const session = page.getByRole("button", { name: "Trace a CLI command" });
+  const start = await session.evaluate((button) => {
+    const time =
+      button.closest("li")?.querySelector("time")?.getAttribute("datetime") ??
+      "";
+    return new Date(time).setHours(0, 0, 0, 0) / 1000;
+  });
+  const day = page.locator(`#activity-day-${start}`);
+  await day.press("Enter");
+  await expect(day).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    page.getByRole("button", { name: "Review a desktop conversation" }),
+  ).toHaveCount(0);
+  await session.click();
   await expect(page.getByTestId("detail-panel")).toContainText(
     "agy --conversation",
   );
+  const opening = page.locator("article.message").first();
+  await expect(opening.locator(".message-text")).toHaveText(
+    "Trace a CLI command",
+  );
+  await expect(
+    opening.getByText("Local time 09:00", { exact: true }),
+  ).toBeHidden();
+  await opening.getByText("Antigravity metadata", { exact: true }).click();
+  await expect(
+    opening.getByText("Local time 09:00", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    opening.getByText("Model changed", { exact: true }),
+  ).toBeVisible();
+  await opening.getByText("Original text", { exact: true }).click();
+  await expect(opening.locator("details details pre")).toContainText(
+    "<USER_REQUEST>",
+  );
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await opening
+    .getByRole("button", { name: "Copy message", exact: true })
+    .click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+    "Trace a CLI command",
+  );
+  await page.getByRole("button", { name: "Back to project" }).click();
+  await expect(provider).toHaveAttribute("aria-pressed", "true");
+  await expect(day).toHaveAttribute("aria-pressed", "true");
+  await expect(session).toBeFocused();
 });
 
 test("shows indexing status while browsing the cached catalog", async ({

@@ -1,7 +1,10 @@
 import { workspaceMarkup } from "./views.js";
 import type {
+  ActivityProvider,
+  ActivityRange,
   Bootstrap,
   ProjectDetail,
+  ProjectPeriod,
   ProjectSummary,
   ConversationPage,
   ConversationState,
@@ -32,6 +35,7 @@ import {
 } from "./state.js";
 import { translate, type TextKey } from "./i18n.js";
 import {
+  activityCalendar,
   contextMarkdown,
   embeddedConversation,
   localProject,
@@ -119,6 +123,11 @@ let projects: ProjectSummary[] = [];
 let projectRoot: string | undefined;
 let projectQuery = "";
 let projectPage: ProjectDetail | undefined;
+let projectRange: ActivityRange = 7;
+let projectDay: number | null = null;
+let projectProvider: ActivityProvider = "all";
+let activityChartScroll: { range: string; left: number } | undefined;
+let activityTableOpen = false;
 let projectOffset = 0;
 let projectNoteOffset = 0;
 let projectRequest = 0;
@@ -194,6 +203,17 @@ function render(): void {
     projectDetailScroll = projectScroll.scrollTop;
     projectWindowScroll.detail = window.scrollY;
   }
+  const previousActivityDays =
+    root.querySelector<HTMLElement>(".activity-days");
+  if (previousActivityDays?.dataset.range)
+    activityChartScroll = {
+      range: previousActivityDays.dataset.range,
+      left: previousActivityDays.scrollLeft,
+    };
+  const previousTable = root.querySelector<HTMLDetailsElement>(
+    "#project-activity-values",
+  );
+  if (previousTable) activityTableOpen = previousTable.open;
   const previousList = root.querySelector(".list-scroll");
   if (previousList?.getClientRects().length)
     listScroll = previousList.scrollTop;
@@ -253,6 +273,10 @@ function render(): void {
     noteDraft,
     items,
   });
+  const activityTable = root.querySelector<HTMLDetailsElement>(
+    "#project-activity-values",
+  );
+  if (activityTable && activityTableOpen) activityTable.open = true;
   const all = root.querySelector<HTMLInputElement>("#select-all");
   if (all)
     all.indeterminate =
@@ -289,6 +313,13 @@ function render(): void {
     currentProjectScroll.scrollTop = projectDetailScroll;
     window.scrollTo(0, projectWindowScroll.detail);
   }
+  const activityDays = root.querySelector<HTMLElement>(".activity-days");
+  if (activityDays)
+    activityDays.scrollLeft =
+      activityChartScroll &&
+      activityChartScroll.range === activityDays.dataset.range
+        ? activityChartScroll.left
+        : activityDays.scrollWidth;
   const listElement = root.querySelector(".list-scroll");
   if (listElement) listElement.scrollTop = listScroll;
   const detailElement = root.querySelector(".detail-content");
@@ -529,6 +560,23 @@ async function refreshProjects(): Promise<void> {
         : localProjects(catalog.sessions, notes);
       if (request === projectRequest) projects = result;
     } else {
+      const snapshot = Date.parse(catalog.generated_at);
+      const reference = new Date(
+        catalog.mode === "local" || !Number.isFinite(snapshot)
+          ? Date.now()
+          : snapshot,
+      );
+      const boundaries = activityCalendar(reference, projectRange);
+      if (projectDay !== null && !boundaries.slice(0, -1).includes(projectDay))
+        projectDay = null;
+      const period: ProjectPeriod = {
+        boundaries,
+        day: projectDay,
+        provider: projectProvider,
+      };
+      params.set("calendar", boundaries.join(","));
+      params.set("provider", period.provider);
+      if (period.day !== null) params.set("day", String(period.day));
       const result = catalog.paged
         ? ((await api(`/api/projects?${params}`)) as ProjectDetail)
         : localProject(
@@ -537,6 +585,7 @@ async function refreshProjects(): Promise<void> {
             selectedRoot,
             projectOffset,
             projectNoteOffset,
+            period,
           );
       if (request === projectRequest) {
         const lastOffset = (total: number): number =>
@@ -988,6 +1037,11 @@ root.addEventListener("click", async (event) => {
     const previousRoot = projectRoot;
     projectRoot = action === "project-open" ? target.dataset.id : undefined;
     projectPage = undefined;
+    projectRange = 7;
+    projectDay = null;
+    projectProvider = "all";
+    activityChartScroll = undefined;
+    activityTableOpen = false;
     projectOffset = 0;
     projectNoteOffset = 0;
     projectDetailScroll = 0;
@@ -1006,6 +1060,27 @@ root.addEventListener("click", async (event) => {
           ?.focus({ preventScroll: true });
       }
     }
+    return;
+  } else if (
+    action === "activity-range" ||
+    action === "activity-day" ||
+    action === "activity-provider"
+  ) {
+    if (action === "activity-range") {
+      const range = Number(target.dataset.range) === 30 ? 30 : 7;
+      if (projectRange === range) return;
+      projectRange = range;
+      projectDay = null;
+    } else if (action === "activity-day") {
+      const day =
+        target.dataset.day === undefined ? null : Number(target.dataset.day);
+      projectDay = projectDay === day ? null : day;
+    } else {
+      const provider = target.dataset.provider as ActivityProvider;
+      projectProvider = projectProvider === provider ? "all" : provider;
+    }
+    projectOffset = 0;
+    await refreshProjects();
     return;
   } else if (
     action === "project-sessions-page" ||
@@ -1088,12 +1163,16 @@ root.addEventListener("click", async (event) => {
     if (session) {
       const position = Number(target.dataset.position);
       const page = conversation?.page ?? embeddedConversation(session);
+      const message = page.messages[position - page.offset];
       showNote({
         session_id: session.id,
         version: session.version,
         position,
         title: "",
-        body: page.messages[position - page.offset]?.text.slice(0, 50000) ?? "",
+        body: (message?.presentation?.text ?? message?.text ?? "").slice(
+          0,
+          50000,
+        ),
       });
     }
     return;
@@ -1127,7 +1206,7 @@ root.addEventListener("click", async (event) => {
           const page = conversation?.page ?? embeddedConversation(session);
           const message = page.messages[position - page.offset];
           if (message) {
-            await copyText(message.text);
+            await copyText(message.presentation?.text ?? message.text);
             if (detailId === session.id) copiedMessage = position;
           }
         } else {

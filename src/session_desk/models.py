@@ -4,9 +4,23 @@ from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional, TypedDict
 
 
-class Message(TypedDict):
+class MessageMetadata(TypedDict):
+    kind: str
+    text: str
+
+
+class MessagePresentation(TypedDict):
+    text: str
+    metadata: List[MessageMetadata]
+
+
+class MessageText(TypedDict):
     role: str
     text: str
+
+
+class Message(MessageText, total=False):
+    presentation: MessagePresentation
 
 
 class BatchError(TypedDict):

@@ -264,10 +264,17 @@ def demo_store() -> Iterator[SessionStore]:
                 / "logs"
                 / "transcript_full.jsonl"
             )
+            request = title
+            if index == 1:
+                request = (
+                    f"<USER_REQUEST>\n{title}\n</USER_REQUEST>\n"
+                    "<ADDITIONAL_METADATA>\nLocal time 09:00\n</ADDITIONAL_METADATA>\n"
+                    "<USER_SETTINGS_CHANGE>\nModel changed\n</USER_SETTINGS_CHANGE>"
+                )
             write_records(
                 transcript,
                 [
-                    {"type": "USER_INPUT", "content": title},
+                    {"type": "USER_INPUT", "content": request},
                     {
                         "type": "PLANNER_RESPONSE",
                         "content": "The synthetic shared run found a missing check.",

@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, unquote
 
 from .models import Session
 from .rendering import build_catalog, read_asset, render_page
+from .services.project_activity import ProjectPeriod
 from .services.workspace import Workspace, workspace_key
 from .sessions import SessionStore
 
@@ -364,9 +365,16 @@ class PanelHandler(BaseHTTPRequestHandler):
                 note_offset = int(params.get("note_offset", ["0"])[-1])
                 if not (0 <= offset <= 10_000_000 and 0 <= note_offset <= 10_000_000):
                     raise ValueError("Invalid project offset")
+                period = None
+                if "calendar" in params:
+                    boundaries = tuple(map(int, params["calendar"][-1].split(",")))
+                    day = int(params["day"][-1]) if "day" in params else None
+                    period = ProjectPeriod(boundaries, day, params.get("provider", ["all"])[-1])
                 self.reply(
                     200,
-                    workspace.project_detail(params["root"][-1], offset, note_offset, scope, grep),
+                    workspace.project_detail(
+                        params["root"][-1], offset, note_offset, scope, grep, period
+                    ),
                 )
             else:
                 self.reply(200, workspace.projects(scope, grep))

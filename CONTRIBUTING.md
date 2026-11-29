@@ -1,21 +1,22 @@
-# Contributing
+# Contributing to Session Desk
 
-Session Desk is a local Python application with a compiled TypeScript interface.
-Python is sufficient to run the distributed package. Node is only needed to change
-or rebuild the frontend.
+The application ships as a Python package with bundled TypeScript output. Use
+Python 3.9 or later and uv. The frontend build uses Node.js 22 in CI.
 
-## Development
+## Run from a checkout
 
 ```sh
-uv sync --group dev
+uv sync --locked --group dev
 npm ci --ignore-scripts
 npm run build
-uv run session-desk --demo --open
+uv run session-desk --demo --serve --port 0
 ```
 
-Use demo data or temporary provider directories when developing deletion/recovery.
-The demo never reads `~/.claude`, `~/.codex` or `CODEX_HOME`. Demo UI changes are held
-in memory; reload or Reset demo returns to the original sample data.
+Open the URL printed in the terminal. The demo uses temporary synthetic
+provider directories. Reloading it restores the sample data and discards
+interactive changes made in the tab. To test against your local catalog, use
+`uv run session-desk start --open`. Stop and restart the managed instance
+after switching branches.
 
 ## Checks
 
@@ -25,37 +26,60 @@ uv run ruff check src tests
 uv run ruff format --check src tests
 uv run mypy src
 npm run build
-npm run test:unit
 npm run format:check
+npm run test:unit
 npx playwright install chromium
 npm run test:e2e
 uv build --out-dir dist
-python scripts/check-wheel.py dist
+uv run python scripts/check-wheel.py dist
 ```
 
-Browser tests start an isolated demo server on port 8766 and a temporary-file local
-workspace on port 8768. Set `PYTHON` when your
-Python executable is not `python3` (`python` on Windows). Keep these ports free.
+Browser tests start an isolated demo on port 8766 and a temporary-file local
+workspace on port 8768. Keep these ports free. Set `PYTHON` to the checkout's
+Python executable when the test launcher should use it in place of the default
+system interpreter. For example, on macOS or Linux run
+`PYTHON=.venv/bin/python npm run test:e2e`.
 
-## Boundaries
+For timing changes that affect discovery, search or project opening, record a
+baseline and an updated run on the same machine. The script uses generated
+histories and prints timings, response size and index size.
 
-Provider-specific parsing belongs in `providers/`. Filesystem operations and catalog
-behavior belong in `services/`. The HTTP server deals with request validation and
-transport; it does not parse provider transcripts. Frontend application state is
-independent from DOM rendering. Public boundary objects have explicit types.
+```sh
+uv run python scripts/benchmark-projects.py 1000 10000
+```
 
-Keep code free of explanatory comments and docstrings. Use descriptive names, focused
-functions and regression tests. Record tradeoffs in `docs/architecture.md`. Add a
-failing regression before changing removal, restoration, keyboard or persistence logic.
+## Provider fixtures and screenshots
 
-Commit built frontend assets with frontend source changes. Releases must include the
-assets in both the wheel and source distribution, with a clean installation smoke test.
-Never use real conversations in screenshots, fixtures or bug reports. Include synthetic
-examples that reproduce the relevant record structure.
+Build a minimal synthetic transcript with the same record types, nested fields
+and timestamps as the format you're testing. Use invented request text, paths,
+session IDs and provider metadata. Keep messages used for searching distinct
+enough to target an exact source position. Add a case in the appropriate
+provider or workspace test and use the browser fixture for behavior that
+crosses the API and reader.
+
+Capture screenshots from the synthetic demo and use the sample project
+`atlas-web` to exercise the project sheet. The **Publish synthetic demo**
+workflow builds the standalone version from `main`. Run it after the change
+lands when the published demo needs to reflect a new feature.
+
+## Code boundaries
+
+Provider-specific parsing belongs in `src/session_desk/providers/`.
+Catalog, indexing and persistence belong in `src/session_desk/services/`.
+The HTTP server validates and transports requests. `frontend/app.ts`
+coordinates interaction, `frontend/views.ts` renders the view and
+`frontend/i18n.ts` owns interface strings.
+
+Use descriptive names, focused functions and regression tests. Record tradeoffs
+in [Architecture](docs/architecture.md). Add a failing regression test before
+changing removal, restoration, keyboard behavior or persistence. Use the
+existing convention of keeping explanations in the documentation.
+
+Commit the rebuilt assets with TypeScript changes. CI tests the Python package
+and wheel on Linux, macOS and Windows, and runs frontend checks and Chromium
+tests on Linux.
 
 ## Pull requests
 
-Describe the concrete behavior change, the regression case and checks that passed.
-Record known limitations rather than claiming platforms or provider versions that
-have not been exercised. Use Conventional Commits titles. Do not include assistant
-co-authorship trailers.
+Use a Conventional Commits title. Describe the concrete behavior change, the
+case it addresses, checks that passed and any known limitations. Keep AI co-authorship trailers out of commits.

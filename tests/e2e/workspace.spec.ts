@@ -160,7 +160,21 @@ test("opens the latest context and linked notes from Activity on mobile", async 
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Archived editor conversation" }),
-  ).toBeVisible();
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Últimos 30 días" }).click();
+  expect(
+    await page
+      .locator(".activity-days")
+      .evaluate(
+        (element) =>
+          getComputedStyle(element).gridTemplateColumns.split(" ").length,
+      ),
+  ).toBe(30);
+  await page.getByText("Ver recuentos diarios", { exact: true }).click();
+  const table = page.getByRole("table", {
+    name: "Sesiones por fecha de última actividad",
+  });
+  await expect(table.getByRole("row")).toHaveCount(31);
   const note = page.locator('[id^="project-note-"]');
   await note.click();
   await expect(page.locator(".message-hit")).toContainText(

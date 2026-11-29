@@ -1,8 +1,11 @@
 import type {
+  ActivityRange,
   ContextMessage,
   ConversationPage,
   Note,
+  ProjectActivity,
   ProjectDetail,
+  ProjectPeriod,
   ProjectSummary,
   Session,
 } from "./types.js";
@@ -14,7 +17,10 @@ export function embeddedConversation(session: Session): ConversationPage {
   const messages = session.messages;
   const context: ConversationPage["context"] = {};
   messages.forEach((message, position) => {
-    context[message.role] = { text: message.text, position };
+    context[message.role] = {
+      text: message.presentation?.text ?? message.text,
+      position,
+    };
   });
   return { messages, total: messages.length, offset: 0, context };
 }
@@ -83,12 +89,58 @@ export function localProjects(
     );
 }
 
+export function activityCalendar(
+  reference: Date,
+  days: ActivityRange,
+): number[] {
+  const year = reference.getFullYear();
+  const month = reference.getMonth();
+  const first = reference.getDate() - days + 1;
+  return Array.from(
+    { length: days + 1 },
+    (_, index) => new Date(year, month, first + index).getTime() / 1000,
+  );
+}
+
+function summarizeProject(rows: Session[], period: ProjectPeriod) {
+  const days = period.boundaries
+    .slice(0, -1)
+    .map((start) => ({ start, count: 0 }));
+  const activity: ProjectActivity = {
+    days,
+    providers: { claude: 0, codex: 0, antigravity: 0 },
+    file_dates: 0,
+    total: 0,
+    selected_day: period.day,
+    selected_provider: period.provider,
+  };
+  const sessions = rows.filter((session) => {
+    const index = days.findIndex(
+      (day, index) =>
+        day.start <= session.timestamp &&
+        session.timestamp < period.boundaries[index + 1],
+    );
+    if (index < 0) return false;
+    const day = days[index];
+    day.count++;
+    activity.total++;
+    activity.providers[session.provider]++;
+    if (session.activity_source !== "recorded") activity.file_dates++;
+    return (
+      (period.day === null || day.start === period.day) &&
+      (period.provider === "all" || session.provider === period.provider)
+    );
+  });
+  return { activity, sessions };
+}
+
 export function localProject(
   sessions: Session[],
   notes: Note[],
   root: string,
   offset: number,
   noteOffset: number,
+  period: ProjectPeriod,
 ): ProjectDetail {
   const rows = sessions
     .filter((session) => projectMatches(root, session.project_path))
@@ -110,7 +162,9 @@ export function localProject(
         ),
     )
     .sort((a, b) => b.updated_at - a.updated_at || a.id.localeCompare(b.id));
+  const { activity, sessions: matching } = summarizeProject(rows, period);
   return {
+    activity,
     latest,
     readable:
       latest?.has_transcript === false
@@ -121,8 +175,8 @@ export function localProject(
         : null,
     context,
     sessions: {
-      items: rows.slice(offset, offset + projectPageSize),
-      total: rows.length,
+      items: matching.slice(offset, offset + projectPageSize),
+      total: matching.length,
     },
     notes: {
       items: projectNotes

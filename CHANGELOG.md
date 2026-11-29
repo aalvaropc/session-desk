@@ -2,10 +2,33 @@
 
 ## Unreleased
 
-- Fixed loading of complete Claude Code and Codex conversations in the browser.
-- Added paginated full-text search with snippets and links to matching messages.
-- Added read-only Antigravity CLI, App, and IDE discovery and conversation reading.
-- Added Markdown resume context, project activity, and editable message-linked notes.
+### Added
+
+- Paginated full-text search with snippets and links to matching messages.
+- Read-only Antigravity CLI, App and IDE discovery and conversation reading.
+- A desktop reading mode, per-message copy actions and editable notes linked to
+  their source messages.
+- A resume context tab with a Markdown brief for the latest request and reply.
+- Project sheets with the latest session, resume actions, linked notes and nested
+  worktree sessions.
+- Activity for 7 or 30 local calendar days, with daily and provider filters and
+  a matching session list.
+- A reproducible benchmark for catalogs of 1,000 and 10,000 synthetic sessions.
+
+### Changed
+
+- Load the saved catalog immediately, refresh it in the background and make
+  recently indexed sessions available in batches on the first import.
+- Include nested project paths and worktrees under the selected root when
+  filtering sessions.
+- Show formatted Antigravity requests in the reader, search snippets and resume
+  context. Keep provider metadata and original text accessible in the reader.
+
+### Fixed
+
+- Load complete Claude Code and Codex conversations in the live workspace.
+- Use Claude project metadata to resolve the project path when a transcript
+  lacks its own working directory.
 
 ## 0.3.0 — Session Desk
 
