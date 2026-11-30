@@ -1,5 +1,40 @@
 import type { Language } from "./types.js";
 const en = {
+  diagnostics: "Diagnostics",
+  diagnosticManaged: "Background server running",
+  diagnosticForeground: "Foreground server running",
+  diagnosticReady: "Index ready",
+  diagnosticPending: "Waiting for the first scan",
+  diagnosticPartial:
+    "The first import is partial. Counts include the sessions indexed so far.",
+  diagnosticScoped: "This workspace was started with filters.",
+  diagnosticLastScan: "Last completed scan",
+  diagnosticUnavailable: "Unavailable",
+  diagnosticWarnings: "Scan warnings",
+  diagnosticRefresh: "Refresh report",
+  diagnosticCopy: "Copy redacted report",
+  diagnosticCopied: "Report copied",
+  diagnosticLoading: "Loading diagnostics…",
+  diagnosticLoadFailed:
+    "Diagnostics could not be loaded. Try refreshing the report.",
+  diagnosticMissing: "Directory missing. Check the configured provider root.",
+  diagnosticUnreadable:
+    "Directory cannot be read. Check its path and permissions.",
+  diagnosticEmpty:
+    "Directory is empty. Start a session in the provider if expected.",
+  diagnosticNoSessions:
+    "No sessions indexed. Check the configured root and launch filters.",
+  diagnosticOpaque:
+    "Only metadata is available. Open the conversation in the provider.",
+  diagnosticEmptyFiles:
+    "Transcript files contain no readable messages. Check scan warnings.",
+  diagnosticWithoutMessages: "without readable messages",
+  diagnosticIndexed:
+    "Sessions indexed. Refresh the workspace if recent sessions are missing.",
+  diagnosticCountUnavailable: "Session counts unavailable",
+  diagnosticReadable: "readable",
+  diagnosticMetadataOnly: "metadata only",
+  diagnosticClose: "Close diagnostics",
   activity: "Activity",
   activityDescription: "Pick up a project from its conversations and notes.",
   projectSearch: "Find a project by name or path",
@@ -148,6 +183,16 @@ const en = {
   assistant: "Assistant",
   noMessages: "No conversation text is available for this session.",
   loadingConversation: "Loading the full conversation…",
+  conversationFind: "Find in conversation",
+  conversationFindClose: "Close conversation search",
+  conversationFindLoading: "Finding matches…",
+  conversationFindEmpty: "0 matches",
+  conversationFindFailed: "Could not find matches. Try again.",
+  conversationFindChanged:
+    "Conversation changed. Refresh the workspace and try again.",
+  conversationFindPrevious: "Previous match",
+  conversationFindNext: "Next match",
+  conversationFindPreview: "Search covers the exported preview.",
   review: "Review",
   markKeep: "Mark as keep",
   markPending: "Mark for review",
@@ -200,6 +245,42 @@ const en = {
 };
 export type TextKey = keyof typeof en;
 const es: Record<TextKey, string> = {
+  diagnostics: "Diagnóstico",
+  diagnosticManaged: "Servidor en segundo plano conectado",
+  diagnosticForeground: "Servidor en primer plano conectado",
+  diagnosticReady: "Índice listo",
+  diagnosticPending: "Esperando el primer escaneo",
+  diagnosticPartial:
+    "La primera importación es parcial. Se muestran las sesiones indexadas hasta ahora.",
+  diagnosticScoped: "Este espacio se inició con filtros.",
+  diagnosticLastScan: "Último escaneo completado",
+  diagnosticUnavailable: "No disponible",
+  diagnosticWarnings: "Avisos del escaneo",
+  diagnosticRefresh: "Actualizar informe",
+  diagnosticCopy: "Copiar informe sin datos privados",
+  diagnosticCopied: "Informe copiado",
+  diagnosticLoading: "Cargando diagnóstico…",
+  diagnosticLoadFailed:
+    "No se pudo cargar el diagnóstico. Intenta actualizar el informe.",
+  diagnosticMissing:
+    "Falta el directorio. Revisa la ruta configurada para el proveedor.",
+  diagnosticUnreadable:
+    "No se puede leer el directorio. Comprueba la ruta y sus permisos.",
+  diagnosticEmpty:
+    "El directorio está vacío. Inicia una sesión en el proveedor si esperabas encontrar historial.",
+  diagnosticNoSessions:
+    "No hay sesiones indexadas. Revisa la ruta y los filtros de arranque.",
+  diagnosticOpaque:
+    "Solo hay metadatos disponibles. Abre la conversación en el proveedor.",
+  diagnosticEmptyFiles:
+    "Los archivos de conversación no contienen mensajes legibles. Revisa los avisos del escaneo.",
+  diagnosticWithoutMessages: "sin mensajes legibles",
+  diagnosticIndexed:
+    "Sesiones indexadas. Actualiza el espacio si faltan sesiones recientes.",
+  diagnosticCountUnavailable: "Recuento de sesiones no disponible",
+  diagnosticReadable: "legibles",
+  diagnosticMetadataOnly: "solo metadatos",
+  diagnosticClose: "Cerrar diagnóstico",
   activity: "Actividad",
   activityDescription: "Retoma un proyecto desde sus conversaciones y notas.",
   projectSearch: "Busca un proyecto por nombre o ruta",
@@ -353,6 +434,17 @@ const es: Record<TextKey, string> = {
   assistant: "Asistente",
   noMessages: "No hay texto de conversación disponible para esta sesión.",
   loadingConversation: "Cargando la conversación completa…",
+  conversationFind: "Buscar en la conversación",
+  conversationFindClose: "Cerrar búsqueda en la conversación",
+  conversationFindLoading: "Buscando coincidencias…",
+  conversationFindEmpty: "0 coincidencias",
+  conversationFindFailed:
+    "No se pudieron buscar coincidencias. Inténtalo de nuevo.",
+  conversationFindChanged:
+    "La conversación cambió. Actualiza el espacio y vuelve a intentarlo.",
+  conversationFindPrevious: "Coincidencia anterior",
+  conversationFindNext: "Coincidencia siguiente",
+  conversationFindPreview: "La búsqueda abarca la vista previa exportada.",
   review: "Revisión",
   markKeep: "Marcar para conservar",
   markPending: "Marcar por revisar",

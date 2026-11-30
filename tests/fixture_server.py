@@ -14,6 +14,15 @@ with demo_store() as store:
         with path.open("a", encoding="utf-8") as stream:
             for i in range(44):
                 text = f"{provider} synthetic middle message {i}"
+                if provider == "codex" and i in (1, 43):
+                    text += (
+                        "\n\n**Review checkpoint**\n\n"
+                        "1. Check the example\n\n"
+                        "```text\nexample output\n```\n\n"
+                        "| Item | Value |\n| --- | --- |\n| Test | OK |\n\n"
+                        "Straße\n\n"
+                        "<em>Literal markup</em>\n\n![Remote diagram](https://example.invalid/a.png)"
+                    )
                 if provider == "claude":
                     record = {"type": "assistant", "message": {"content": text}}
                 else:

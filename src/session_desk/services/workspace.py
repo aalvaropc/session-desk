@@ -102,6 +102,10 @@ class Workspace:
                 state TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS pending_initial_import (id INTEGER PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS index_scan_state (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                completed_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS note (
                 id TEXT PRIMARY KEY,
                 session_id TEXT NOT NULL,
@@ -275,6 +279,10 @@ class Workspace:
                 checkpoint()
             self.backfill_note_projects(rows)
             self.db.execute("DELETE FROM pending_initial_import")
+            self.db.execute(
+                "INSERT OR REPLACE INTO index_scan_state VALUES (1, ?)",
+                (datetime.datetime.now().astimezone().isoformat(timespec="seconds"),),
+            )
             with publish(self, list(rows.values())) if publish is not None else nullcontext():
                 self.db.commit()
                 self.rows = rows
@@ -474,6 +482,22 @@ class Workspace:
                 (identifier,),
             )
         ]
+
+    def message_match(self, identifier: str, query: str, offset: int) -> dict[str, int | None]:
+        needle = normalized(query)
+        if not needle:
+            return {"total": 0, "position": None}
+        # Restrict the literal scan to the requested session using its position index.
+        criteria = "FROM message WHERE session_id = ? AND instr(search_text, ?) > 0"
+        parameters = (identifier, needle)
+        total = self.db.execute(f"SELECT count(*) {criteria}", parameters).fetchone()[0]
+        position = None
+        if offset < total:
+            position = self.db.execute(
+                f"SELECT position {criteria} ORDER BY position LIMIT 1 OFFSET ?",
+                (*parameters, offset),
+            ).fetchone()[0]
+        return {"total": total, "position": position}
 
     def message_page(self, identifier: str, offset: int) -> dict[str, Any] | None:
         if not self.db.execute(

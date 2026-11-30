@@ -4,7 +4,9 @@ import type {
   ProjectActivity,
   ProjectDetail,
   ProjectSummary,
+  ConversationSearch,
   ConversationState,
+  DiagnosticsState,
   Filters,
   IndexProgress,
   Language,
@@ -27,8 +29,14 @@ import {
   resolveOriginSession,
   commandFor,
 } from "./state.js";
+import { diagnosticSummary } from "./diagnostics.js";
 import { icon, type Icon } from "./icons.js";
 import { translate, type TextKey } from "./i18n.js";
+import {
+  normalizeLiteral,
+  markedSource,
+  transcriptMarkdown,
+} from "./transcript.js";
 
 export interface ViewState {
   catalog: Bootstrap;
@@ -50,6 +58,7 @@ export interface ViewState {
   copiedMessage?: number;
   activeSession?: Session;
   conversation?: ConversationState;
+  conversationSearch?: ConversationSearch;
   targetMessage?: number;
   sessionPage?: SessionPage;
   pageOffset: number;
@@ -64,6 +73,7 @@ export interface ViewState {
   projectLoading: boolean;
   projectFailed: boolean;
   noteDraft?: NoteDraft;
+  diagnostics?: DiagnosticsState;
   items: (Session | Memory | TrashEntry)[];
 }
 
@@ -88,6 +98,7 @@ export function workspaceMarkup(state: ViewState): string {
     copiedMessage,
     activeSession,
     conversation,
+    conversationSearch,
     targetMessage,
     sessionPage,
     pageOffset,
@@ -102,6 +113,7 @@ export function workspaceMarkup(state: ViewState): string {
     projectLoading,
     projectFailed,
     noteDraft,
+    diagnostics,
     items,
   } = state;
   const t = (key: TextKey): string => translate(language, key);
@@ -256,59 +268,90 @@ export function workspaceMarkup(state: ViewState): string {
   function metadata(items: [TextKey, string][]): string {
     return `<dl class="metadata">${items.map(([key, value]) => `<div><dt>${t(key)}</dt><dd>${esc(value || "—")}</dd></div>`).join("")}</dl>`;
   }
-  function highlighted(text: string): string {
-    if (!filters.query.trim()) return esc(text);
-    const tokens = filters.query
-      .trim()
-      .split(/\s+/)
-      .map((token) => token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-    const pattern = new RegExp(tokens.join("\\s+"), "giu");
-    const parts = [];
-    let offset = 0;
-    for (const match of text.matchAll(pattern)) {
-      parts.push(
-        esc(text.slice(offset, match.index)),
-        `<mark>${esc(match[0])}</mark>`,
-      );
-      offset = match.index + match[0].length;
-    }
-    return parts.join("") + esc(text.slice(offset));
-  }
   const sessionVariant = (session: Session): string =>
     session.variant
       ? { cli: "CLI", app: "App", ide: "IDE" }[session.variant]
       : "";
   function messageMarkup(message: ChatMessage, active: boolean): string {
-    const renderText = active ? highlighted : esc;
     const presentation = message.presentation;
-    if (!presentation)
-      return `<div class="message-text">${renderText(message.text)}</div>`;
-    const normalize = (value: string): string =>
-      value.trim().toLocaleLowerCase().replace(/\s+/g, " ");
-    const query = normalize(filters.query);
-    const providerHit =
-      active &&
-      !!query &&
-      normalize(message.text).includes(query) &&
-      !normalize(presentation.text).includes(query);
-    const showOriginal =
-      providerHit &&
-      !presentation.metadata.some(({ text }) =>
-        normalize(text).includes(query),
+    const query = active
+      ? normalizeLiteral(conversationSearch?.query ?? filters.query)
+      : "";
+    const text = presentation?.text ?? message.text;
+    const markdown = transcriptMarkdown(text, query);
+    const body = `<div class="message-text">${markdown}</div>`;
+    const matches = (value: string): boolean =>
+      normalizeLiteral(value).includes(query);
+    const sourceHit = !!query && !markdown.includes("<mark>");
+    const original = () =>
+      `<pre class="message-source-text">${markedSource(message.text, query)}</pre>`;
+    if (!presentation) {
+      return (
+        body +
+        (sourceHit
+          ? `<details class="message-source" open><summary>${t("originalMessage")}</summary>${original()}</details>`
+          : "")
       );
-    const original = `<pre class="message-source-text">${renderText(message.text)}</pre>`;
-    return `<div class="message-text">${renderText(presentation.text)}</div>
-      <details class="message-source" ${providerHit ? "open" : ""}>
+    }
+    const providerHit = sourceHit && !matches(presentation.text);
+    const showOriginal =
+      sourceHit && !presentation.metadata.some(({ text }) => matches(text));
+    return `${body}
+      <details class="message-source" ${providerHit || showOriginal ? "open" : ""}>
         <summary>${t(presentation.metadata.length ? "providerMetadata" : "originalMessage")}</summary>
         ${presentation.metadata
           .map(
             (block) =>
               `<div class="message-metadata"><strong>${t(block.kind === "USER_SETTINGS_CHANGE" ? "settingsChange" : "additionalMetadata")}</strong>
-            <pre class="message-source-text">${renderText(block.text)}</pre></div>`,
+            <pre class="message-source-text">${markedSource(block.text, query)}</pre></div>`,
           )
           .join("")}
-        ${presentation.metadata.length ? `<details ${showOriginal ? "open" : ""}><summary>${t("originalMessage")}</summary>${original}</details>` : original}
+        ${presentation.metadata.length ? `<details ${showOriginal ? "open" : ""}><summary>${t("originalMessage")}</summary>${original()}</details>` : original()}
       </details>`;
+  }
+  function conversationFindbar(): string {
+    const state = conversationSearch;
+    if (!state) return "";
+    const result = state.match;
+    const status = state.loading
+      ? t("conversationFindLoading")
+      : state.failure
+        ? t(
+            state.failure === "changed"
+              ? "conversationFindChanged"
+              : "conversationFindFailed",
+          )
+        : result?.total
+          ? `${(state.index + 1).toLocaleString(language)} / ${result.total.toLocaleString(language)}`
+          : result
+            ? t("conversationFindEmpty")
+            : "";
+    const control = (
+      direction: "previous" | "next",
+      unavailable: boolean,
+    ): string => {
+      const label = t(
+        direction === "previous"
+          ? "conversationFindPrevious"
+          : "conversationFindNext",
+      );
+      return button(
+        `conversation-find-${direction}`,
+        label,
+        direction === "previous" ? "back" : "arrow",
+        `class="icon-button" title="${esc(label)}" aria-disabled="${unavailable}"`,
+      );
+    };
+    return `<div class="conversation-findbar" role="search" aria-label="${t("conversationFind")}">
+      <label class="search-box">${icon("search")}<input id="conversation-find" type="search" maxlength="500" autocomplete="off" value="${esc(state.query)}" aria-label="${t("conversationFind")}" placeholder="${t("conversationFind")}"></label>
+      <div class="conversation-find-controls">
+        ${control("previous", state.loading || !!state.failure || !result?.total || !state.index)}
+        ${control("next", state.loading || !!state.failure || !result?.total || state.index + 1 >= result.total)}
+        ${button("conversation-find-close", t("conversationFindClose"), "close", `class="icon-button" title="${t("conversationFindClose")}"`)}
+      </div>
+      <span class="conversation-find-status" role="status" ${test("conversation-match-count")}>${status}</span>
+      ${catalog.mode === "static" ? `<small>${t("conversationFindPreview")}</small>` : ""}
+    </div>`;
   }
   function conversationMarkup(session: Session): string {
     if (session.has_transcript === false)
@@ -442,7 +485,8 @@ export function workspaceMarkup(state: ViewState): string {
       )
       .join(
         "",
-      )}</div>${count == null ? "" : `<span class="session-message-count">${count.toLocaleString(language)} ${t("messages")}</span>`}</div>
+      )}</div><div class="session-tab-actions">${count == null ? "" : `<span class="session-message-count">${count.toLocaleString(language)} ${t("messages")}</span>`}${detailTab === "conversation" && session.has_transcript !== false ? button("conversation-find-open", t("conversationFind"), "search", `class="icon-button" id="conversation-find-toggle" aria-expanded="${!!conversationSearch}" title="${t("conversationFind")}"`) : ""}</div></div>
+    ${detailTab === "conversation" && session.has_transcript !== false ? conversationFindbar() : ""}
     <div class="detail-content session-content" id="tab-content" role="tabpanel" aria-labelledby="tab-${detailTab}" tabindex="0"><div class="session-reading-column">${content}</div></div>
     <div class="review-bar"><span>${t(session.provider === "antigravity" ? "antigravityReadOnly" : "review")}</span><div>
       ${button("review-keep", t("keep"), "check", `class="review-button ${kept ? "active" : ""}" ${test("review-keep")} aria-pressed="${kept}" aria-label="${t("markKeep")}" ${disabled()}`)}
@@ -691,6 +735,40 @@ export function workspaceMarkup(state: ViewState): string {
     if (!noteDraft) return "";
     return `<dialog id="note-dialog" class="note-dialog" aria-labelledby="note-heading"><form id="note-form"><h2 id="note-heading">${t(noteDraft.id ? "editNote" : "addNote")}</h2><label>${t("title")}<input name="title" maxlength="200" required autofocus value="${esc(noteDraft.title)}"></label><label>${t("noteBody")}<textarea name="body" rows="6" maxlength="50000" required>${esc(noteDraft.body)}</textarea></label><p role="alert" class="muted"></p><div class="dialog-actions">${button("cancel-note", t("cancel"), undefined, 'class="secondary"')}<button class="primary" type="submit">${t("save")}</button></div></form></dialog>`;
   }
+  function diagnosticsDialog(): string {
+    if (!diagnostics) return "";
+    const report = diagnostics.report;
+    const summary = report ? diagnosticSummary(report, language) : undefined;
+    return `<dialog id="diagnostics-dialog" aria-labelledby="diagnostics-title">
+      <header><h2 id="diagnostics-title">${t("diagnostics")}</h2>${button("diagnostics-close", t("diagnosticClose"), "close", 'class="icon-button"')}</header>
+      ${diagnostics.loading ? `<p role="status">${t("diagnosticLoading")}</p>` : ""}
+      ${diagnostics.failed ? `<p role="alert">${t("diagnosticLoadFailed")}</p>` : ""}
+      ${
+        summary && report
+          ? `<div class="diagnostic-status">
+        <strong>${esc(summary.server)}</strong><code>${esc(report.server.url ?? "")}</code>
+        <p>${esc(summary.index)}</p>
+        <p>${t("diagnosticLastScan")} · ${esc(summary.lastScan)}</p>
+        <p>${t("diagnosticWarnings")} · ${esc(summary.warningCount)}</p>
+        ${report.index.partial ? `<p>${t("diagnosticPartial")}</p>` : ""}
+        ${report.index.scoped ? `<p>${t("diagnosticScoped")}</p>` : ""}
+      </div><ul class="diagnostic-providers">${summary.providers
+        .map(
+          (item) => `<li>
+        <strong>${esc(item.name)}</strong><code>${esc(item.root)}</code>
+        <p>${esc(item.status)}</p><p>${esc(item.count)}</p>
+      </li>`,
+        )
+        .join("")}</ul>`
+          : ""
+      }
+      <p role="status" class="diagnostic-feedback">${diagnostics.copyStatus === "copied" ? t("diagnosticCopied") : diagnostics.copyStatus === "failed" ? t("clipboardError") : ""}</p>
+      <div class="dialog-actions">
+        ${button("diagnostics-refresh", t("diagnosticRefresh"), "refresh", `class="secondary" aria-disabled="${diagnostics.loading}"`)}
+        ${button("diagnostics-copy", t("diagnosticCopy"), "copy", `class="primary" ${report ? "" : "disabled"}`)}
+      </div>
+    </dialog>`;
+  }
   const indexStatus =
     indexProgress.phase === "scan"
       ? t("scanningHistory")
@@ -707,5 +785,5 @@ export function workspaceMarkup(state: ViewState): string {
     view === "activity"
       ? activityMarkup()
       : `${toolbar()}${selected.size ? `<div class="bulk-bar"><strong>${selected.size} ${t("selected")}</strong>${button("clear-selection", t("clearSelection"), undefined, 'class="text-button"')}${button("trash", t("moveTrash"), "trash", `class="danger-button" ${test("trash-selected")} ${filesDisabled()}`)}</div>` : ""}<div class="work-area ${view === "trash" ? "trash-area" : ""}">${list(items)}${view !== "trash" ? detail() : ""}</div>${view === "memories" ? notesMarkup() : ""}`;
-  return `${sidebar()}<main class="workspace ${view === "sessions" || (view === "activity" && detailId) ? "sessions-workspace" : ""} ${readingMode && detailId ? "reader-expanded" : ""} ${mobileDetail ? "mobile-detail" : ""} ${view === "memories" && catalog.notes?.length ? "has-notes" : ""}"><header class="page-header"><div><h1>${t(view)}</h1><p>${t(descriptions[view])}</p></div><div class="header-actions">${catalog.mode === "local" ? button("refresh", t("refresh"), "refresh", `class="secondary" ${test("refresh")} ${busy || indexStatus ? "disabled" : ""}`) : ""}<span class="private-label">${icon("shield")}${t("privacy")}</span></div></header><div class="summary-strip"><span><strong>${counts[view]}</strong> ${t(view === "activity" ? "projects" : view === "sessions" ? "conversations" : view === "memories" ? "memoryCount" : "trashCount")}</span>${view === "sessions" ? `<span><strong>${projectOptions.length}</strong> ${t("projects")}</span><span class="summary-providers">Claude Code <span>·</span> Codex <span>·</span> Antigravity</span>` : ""}<span class="snapshot-date">${t("generated")} ${date(catalog.generated_at)}</span></div>${catalog.mode === "demo" ? `<div class="demo-banner"><span>${icon("terminal")}${t("demoBanner")}</span>${button("reset", t("resetDemo"), "refresh", `class="text-button" ${test("reset-demo")}`)}</div>` : catalog.mode === "static" ? `<div class="static-banner">${icon("shield")}${t("readOnly")}</div>` : ""}${error ? `<div class="notice error" role="alert"><span>${esc(error)}</span>${button("dismiss-error", t("dismiss"), "close", 'class="icon-button"')}</div>` : ""}${notice ? `<div class="notice success" role="status"><span>${esc(notice)}</span>${button("dismiss-notice", t("dismiss"), "close", 'class="icon-button"')}</div>` : ""}${indexProgress.phase === "error" ? `<p class="notice error" role="alert">${t("indexFailed")}</p>` : ""}${indexStatus ? `<p class="notice" role="status" data-testid="index-progress">${esc(indexStatus)}</p>` : ""}${catalog.warnings.length ? `<details class="warnings"><summary>${t("warnings")} (${catalog.warnings.length})</summary>${catalog.warnings.map((warning) => `<p>${esc(warning.message)}${warning.path ? `<code>${esc(warning.path)}</code>` : ""}</p>`).join("")}</details>` : ""}${layout}</main>${noteDialog()}<dialog id="trash-dialog" aria-labelledby="dialog-title"><form method="dialog"><div class="dialog-icon">${icon("trash")}</div><h2 id="dialog-title">${t("confirmTitle")}</h2><p>${selected.size} ${t("selected")}. ${t("confirmDescription")}</p><div class="dialog-actions"><button class="secondary" value="cancel" autofocus>${t("cancel")}</button><button type="button" data-action="confirm-trash" class="danger-button" ${test("confirm-trash")}>${t("confirmTrash")}</button></div></form></dialog>`;
+  return `${sidebar()}<main class="workspace ${view === "sessions" || (view === "activity" && detailId) ? "sessions-workspace" : ""} ${readingMode && detailId ? "reader-expanded" : ""} ${mobileDetail ? "mobile-detail" : ""} ${view === "memories" && catalog.notes?.length ? "has-notes" : ""}"><header class="page-header"><div><h1>${t(view)}</h1><p>${t(descriptions[view])}</p></div><div class="header-actions">${catalog.mode === "local" ? button("refresh", t("refresh"), "refresh", `class="secondary" ${test("refresh")} ${busy || indexStatus ? "disabled" : ""}`) + button("diagnostics-open", t("diagnostics"), "search", `class="secondary" title="${t("diagnostics")}" aria-haspopup="dialog" ${test("diagnostics-open")}`) : ""}<span class="private-label">${icon("shield")}${t("privacy")}</span></div></header><div class="summary-strip"><span><strong>${counts[view]}</strong> ${t(view === "activity" ? "projects" : view === "sessions" ? "conversations" : view === "memories" ? "memoryCount" : "trashCount")}</span>${view === "sessions" ? `<span><strong>${projectOptions.length}</strong> ${t("projects")}</span><span class="summary-providers">Claude Code <span>·</span> Codex <span>·</span> Antigravity</span>` : ""}<span class="snapshot-date">${t("generated")} ${date(catalog.generated_at)}</span></div>${catalog.mode === "demo" ? `<div class="demo-banner"><span>${icon("terminal")}${t("demoBanner")}</span>${button("reset", t("resetDemo"), "refresh", `class="text-button" ${test("reset-demo")}`)}</div>` : catalog.mode === "static" ? `<div class="static-banner">${icon("shield")}${t("readOnly")}</div>` : ""}${error ? `<div class="notice error" role="alert"><span>${esc(error)}</span>${button("dismiss-error", t("dismiss"), "close", 'class="icon-button"')}</div>` : ""}${notice ? `<div class="notice success" role="status"><span>${esc(notice)}</span>${button("dismiss-notice", t("dismiss"), "close", 'class="icon-button"')}</div>` : ""}${indexProgress.phase === "error" ? `<p class="notice error" role="alert">${t("indexFailed")}</p>` : ""}${indexStatus ? `<p class="notice" role="status" data-testid="index-progress">${esc(indexStatus)}</p>` : ""}${catalog.warnings.length ? `<details class="warnings"><summary>${t("warnings")} (${catalog.warnings.length})</summary>${catalog.warnings.map((warning) => `<p>${esc(warning.message)}${warning.path ? `<code>${esc(warning.path)}</code>` : ""}</p>`).join("")}</details>` : ""}${layout}</main>${noteDialog()}${diagnosticsDialog()}<dialog id="trash-dialog" aria-labelledby="dialog-title"><form method="dialog"><div class="dialog-icon">${icon("trash")}</div><h2 id="dialog-title">${t("confirmTitle")}</h2><p>${selected.size} ${t("selected")}. ${t("confirmDescription")}</p><div class="dialog-actions"><button class="secondary" value="cancel" autofocus>${t("cancel")}</button><button type="button" data-action="confirm-trash" class="danger-button" ${test("confirm-trash")}>${t("confirmTrash")}</button></div></form></dialog>`;
 }

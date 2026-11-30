@@ -911,6 +911,38 @@ time {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.session-tab-actions,
+.conversation-find-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.conversation-findbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 6px var(--reader-gutter);
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+.conversation-findbar .search-box {
+  flex: 1 1 145px;
+  min-width: 0;
+  width: auto;
+}
+.conversation-findbar .icon-button[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+.conversation-find-status {
+  font-variant-numeric: tabular-nums;
+}
+.conversation-findbar small {
+  flex-basis: 100%;
+  font-size: inherit;
+}
 .detail-content.session-content {
   padding: 16px var(--reader-gutter);
   scrollbar-gutter: stable;
@@ -1061,9 +1093,63 @@ time {
 .message-text {
   font-size: 14px;
   line-height: 1.65;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: var(--ink);
+}
+.message-text > :first-child {
+  margin-top: 0;
+}
+.message-text > :last-child {
+  margin-bottom: 0;
+}
+.message-text :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1em 0 0.35em;
+  font-size: 1.08em;
+  line-height: 1.4;
+}
+.message-text :is(h1, h2) {
+  font-size: 1.2em;
+}
+.message-text :is(p, ul, ol, pre, blockquote, table) {
+  margin: 0.65em 0;
+}
+.message-text :is(ul, ol) {
+  padding-inline-start: 1.7em;
+}
+.message-text blockquote {
+  border-inline-start: 2px solid var(--line);
+  padding-inline-start: 12px;
+  color: var(--muted);
+}
+.message-text code {
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+.message-text :not(pre) > code,
+.message-text pre {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.message-text :not(pre) > code {
+  padding: 0.08em 0.25em;
+}
+.message-text pre {
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 8px 12px;
+  white-space: pre;
+}
+.message-text table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+.message-text :is(th, td) {
+  border: 1px solid var(--line);
+  padding: 4px 8px;
+  text-align: start;
 }
 .review-bar {
   display: flex;
@@ -2560,4 +2646,55 @@ dialog p {
   font: inherit;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+#diagnostics-dialog {
+  width: min(640px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+}
+
+#diagnostics-dialog > header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.diagnostic-status,
+.diagnostic-providers li {
+  display: grid;
+  gap: 5px;
+  padding-block: 12px;
+}
+
+.diagnostic-status code,
+.diagnostic-providers code {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+#diagnostics-dialog p {
+  margin: 0;
+}
+
+.diagnostic-providers {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.diagnostic-providers li {
+  border-top: 1px solid var(--line);
+}
+
+#diagnostics-dialog .diagnostic-feedback {
+  color: var(--muted);
+  min-height: 1.2em;
+}
+
+#diagnostics-dialog .dialog-actions {
+  margin-top: 12px;
+  flex-wrap: wrap;
 }

@@ -124,6 +124,17 @@ export interface ConversationState {
   failed: boolean;
   offset: number;
 }
+export interface ConversationMatch {
+  total: number;
+  position: number | null;
+}
+export interface ConversationSearch {
+  query: string;
+  index: number;
+  match?: ConversationMatch;
+  loading: boolean;
+  failure?: "changed" | "unavailable";
+}
 export interface Note {
   id: string;
   session_id: string;
@@ -174,4 +185,42 @@ export interface ProjectDetail {
   context: ConversationPage["context"];
   sessions: ProjectPage<Session>;
   notes: ProjectPage<Note>;
+}
+
+export interface DiagnosticProvider {
+  provider: Provider;
+  root: string;
+  state:
+    | "missing"
+    | "unreadable"
+    | "empty"
+    | "unscanned"
+    | "no_sessions"
+    | "empty_transcripts"
+    | "opaque"
+    | "indexed";
+  readable: number | null;
+  metadata_only: number | null;
+  empty_transcripts: number | null;
+}
+
+export interface DiagnosticsReport {
+  server: { running: boolean; managed: boolean; url: string | null };
+  index: {
+    phase: "unscanned" | "idle" | "scan" | "index" | "error";
+    last_completed_at: string | null;
+    partial: boolean;
+    scoped: boolean;
+    completed: number | null;
+    total: number | null;
+  };
+  providers: DiagnosticProvider[];
+  warning_count: number | null;
+}
+
+export interface DiagnosticsState {
+  report?: DiagnosticsReport;
+  loading: boolean;
+  failed: boolean;
+  copyStatus?: "copied" | "failed";
 }

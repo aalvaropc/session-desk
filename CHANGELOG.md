@@ -14,6 +14,9 @@
 - Activity for 7 or 30 local calendar days, with daily and provider filters and
   a matching session list.
 - A reproducible benchmark for catalogs of 1,000 and 10,000 synthetic sessions.
+- A diagnostics panel and `session-desk doctor` for provider paths, index
+  state, scan timestamps and a shareable report.
+- In-thread search with match counts and previous and next navigation across pages.
 
 ### Changed
 
@@ -23,9 +26,11 @@
   filtering sessions.
 - Show formatted Antigravity requests in the reader, search snippets and resume
   context. Keep provider metadata and original text accessible in the reader.
+- Render conversation Markdown, including code blocks, lists and tables.
 
 ### Fixed
 
+- Return control to the terminal when the browser opener fails or takes too long.
 - Load complete Claude Code and Codex conversations in the live workspace.
 - Use Claude project metadata to resolve the project path when a transcript
   lacks its own working directory.

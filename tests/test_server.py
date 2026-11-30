@@ -109,6 +109,30 @@ class ServerTests(unittest.TestCase):
             ],
         )
 
+    def test_conversation_matches_are_literal_versioned_and_paginated(self):
+        from test_sessions import write_jsonl
+
+        records = [{"type": "user", "cwd": "/workspace", "message": {"content": "A title"}}]
+        for position in range(1, 85):
+            text = "Plan\n  B? Plan B?" if position in (2, 84) else "Other message"
+            records.append({"type": "assistant", "message": {"content": text}})
+        write_jsonl(self.claude / "projects" / "-workspace" / "long.jsonl", records)
+        self.start_server()
+        session = self.server.store.scan()[0]
+        path = f"/api/sessions/{session.id}/matches?version={session.version}"
+        headers = self.headers()
+        self.assertEqual(self.request("GET", path + "&q=plan%20b%3F")[0], 403)
+        for ordinal, position in enumerate((2, 84, None)):
+            status, body = self.request(
+                "GET", path + f"&q=plan%20b%3F&offset={ordinal}", headers=headers
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body), {"total": 2, "position": position})
+        status, body = self.request("GET", path + "&q=unavailable", headers=headers)
+        self.assertEqual((status, json.loads(body)), (200, {"total": 0, "position": None}))
+        stale = f"/api/sessions/{session.id}/matches?version=stale&q=plan"
+        self.assertEqual(self.request("GET", stale, headers=headers)[0], 409)
+
     def test_server_validates_payload_and_only_serves_whitelisted_routes(self):
         self.start_server()
         for payload in ({"ids": "file"}, {"ids": [1]}, {"ids": []}, None):

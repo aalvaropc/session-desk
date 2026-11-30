@@ -37,8 +37,10 @@ Open the printed address. Press Ctrl+C in that terminal to stop the demo.
 ## Use the workspace
 
 - **Sessions** searches readable transcripts, titles, projects and session IDs.
-  Open a result to jump to a matching message. In the reader, copy individual
-  messages or save them as notes. Use **Resume context** for the latest request
+  Open a result to jump to a matching message. **Find in conversation** shows
+  the number of matching messages and lets you step through them across pages.
+  The reader displays Markdown, including code blocks and tables. Copy or save
+  a message as a note to keep its Markdown source. Use **Resume context** for the latest request
   and reply, or **Details** for the session ID, source file and timestamp.
   On desktop, **Reading mode** gives the thread more space. Press Escape to
   return to the previous layout.
@@ -77,6 +79,22 @@ timestamps and settings changes under **Antigravity metadata**. Expand
 **Original text** to inspect the source. **Copy message** and **Copy context**
 use the readable request.
 
+## Diagnose startup and missing sessions
+
+Open **Diagnostics** in the live workspace, or run the command below. The
+report lists the server status, provider roots, index progress and the last
+completed scan. Readable and metadata-only counts help distinguish a missing
+directory from a conversation whose text is only available in the provider.
+
+```sh
+session-desk doctor
+session-desk doctor --redact
+```
+
+Use the redacted command or **Copy redacted report** when sharing an issue.
+The shared report includes statuses and counts. If launching the browser fails
+or takes too long, the terminal prints the URL so you can open it directly.
+
 ## Local index and exports
 
 Session Desk stores a rebuildable SQLite search index alongside your saved notes
@@ -97,6 +115,7 @@ session-desk --static -o sessions.html
 ```
 
 Real-data snapshots can include private conversation excerpts and file paths.
+Conversation search in a static export covers the included previews.
 For a shareable sample, use `session-desk --demo --static -o demo.html`.
 
 ## Development

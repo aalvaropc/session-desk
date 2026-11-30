@@ -16,6 +16,7 @@ interface, fonts and license.
 - `services/catalog.py` discovers files and reuses unchanged transcript metadata.
 - `services/workspace.py` synchronizes the message index and serves search, reviews, notes and project detail.
 - `services/project_activity.py` counts sessions by calendar day and provider using the same rows as the filtered list.
+- `services/diagnostics.py` reports provider root access and indexed transcript coverage.
 - `services/state.py` owns roots, identities, fingerprints and scan warnings.
 - `services/trash.py` journals reversible filesystem moves and recovery.
 - `sessions.py` composes the catalog and trash behind a small facade.
@@ -68,11 +69,17 @@ The live page bootstraps its configuration before requesting the catalog and
 session pages. Session lists use pages of 50 and the reader loads messages in
 pages of 40. Search returns the position and excerpt of one matching message
 per session. The reader uses the catalog ID, session version and message
-position when opening a match or a project excerpt. Browser state also tracks
+position when opening a match or a project excerpt. In-thread search uses the
+same normalized literal query, restricted to the indexed messages of that
+session. Each request returns the match count and one position without loading
+the rest of the transcript. Browser state also tracks
 request identity to disregard outdated responses. Existing reviews migrate
 from browser storage to the workspace database.
 
 The reader presents Conversation, Resume context and Details as separate tabs.
+The Markdown renderer escapes raw HTML, displays image descriptions as text and
+permits explicitly opened HTTP and HTTPS links. Copy, notes and source links
+continue to use the provider message and its original position.
 When it opens from Activity, the browser keeps the project selection,
 filters and scroll position so the source control can regain focus on return.
 
@@ -130,6 +137,21 @@ configuration. Status verifies the authenticated instance identity; stop request
 graceful shutdown and never kills a PID read from disk. Shutdown waits for the catalog
 mutation lock. Only the matching child removes its record, preventing stale cleanup
 from deleting a replacement instance. No machine-wide service or login item is added.
+
+## Diagnostics
+
+The live interface requests diagnostics through the authenticated loopback API.
+The report reads provider root status, the current catalog snapshot, scan
+progress and the warning count. Each successful refresh records its completion
+time in the same SQLite transaction as the catalog. Startup and diagnostics
+read that timestamp after subsequent restarts.
+
+`doctor` uses the authenticated managed instance when it can and reads
+the saved catalog in read-only mode otherwise. Both versions probe directory
+access without enumerating transcript contents. Shared reports contain
+statuses, counts and scan timing. Provider paths are available in the local
+report. The CLI runs browser opening in a separate process with a bounded
+wait so the printed URL remains available when the browser is slow.
 
 ## Project activity
 

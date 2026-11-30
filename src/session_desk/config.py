@@ -20,3 +20,4 @@ class Settings:
     claude_home: Optional[str] = None
     codex_home: Optional[str] = None
     antigravity_home: Optional[str] = None
+    redact: bool = False

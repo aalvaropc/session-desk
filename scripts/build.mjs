@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { copyFile, mkdir, rm } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm } from "node:fs/promises";
 const destination = new URL("../src/session_desk/web/assets/", import.meta.url);
 await mkdir(destination, { recursive: true });
 for (const filename of ["icons.js", "types.js", "state.js"])
@@ -17,6 +17,10 @@ await copyFile(
   new URL("../node_modules/@fontsource/ibm-plex-sans/LICENSE", import.meta.url),
   new URL("FONT-LICENSE.txt", destination),
 );
+const markedLicense = await readFile(
+  new URL("../node_modules/marked/LICENSE", import.meta.url),
+  "utf8",
+);
 
 await build({
   entryPoints: ["frontend/app.ts"],
@@ -25,6 +29,7 @@ await build({
   format: "iife",
   target: "es2020",
   legalComments: "none",
+  banner: { js: `/*!\n${markedLicense.trim()}\n*/` },
   outfile: "src/session_desk/web/assets/app.js",
 });
 

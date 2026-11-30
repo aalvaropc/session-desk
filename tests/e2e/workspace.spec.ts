@@ -16,6 +16,14 @@ test("demo supports search, provider filters and a visible conversation", async 
   await page.getByTestId("row-open").first().click();
   await expect(page.getByTestId("detail-panel")).toContainText("onboarding");
   await expect(page.getByTestId("copy-command")).toBeVisible();
+  await page.locator('[data-action="reset"]').click();
+  await page.getByRole("button", { name: "Find in conversation" }).click();
+  await page
+    .getByRole("searchbox", { name: "Find in conversation" })
+    .fill("unmatched text");
+  await expect(page.getByTestId("conversation-match-count")).toHaveText(
+    "0 matches",
+  );
 });
 
 test("reading mode expands the transcript and keeps its session and keyboard focus", async ({

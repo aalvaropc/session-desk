@@ -1,4 +1,5 @@
 import { workspaceMarkup } from "./views.js";
+import { diagnosticsText } from "./diagnostics.js";
 import type {
   ActivityProvider,
   ActivityRange,
@@ -7,7 +8,11 @@ import type {
   ProjectPeriod,
   ProjectSummary,
   ConversationPage,
+  ConversationMatch,
+  ConversationSearch,
   ConversationState,
+  DiagnosticsReport,
+  DiagnosticsState,
   Filters,
   IndexProgress,
   Language,
@@ -42,6 +47,7 @@ import {
   localProjects,
   noteMarkdown,
 } from "./analysis.js";
+import { normalizeLiteral } from "./transcript.js";
 
 const root = document.querySelector<HTMLDivElement>("#app")!;
 let bootstrap: Bootstrap;
@@ -117,6 +123,8 @@ let listRequest = 0;
 let searchTimer: number | undefined;
 let activeSession: Session | undefined;
 let conversation: ConversationState | undefined;
+let conversationSearch: ConversationSearch | undefined;
+let conversationSearchTimer: number | undefined;
 let targetMessage: number | undefined;
 let sessionRequest = 0;
 let projects: ProjectSummary[] = [];
@@ -138,6 +146,7 @@ let projectDetailScroll = 0;
 const projectWindowScroll = { index: 0, detail: 0 };
 let projectReaderOrigin: string | undefined;
 let noteDraft: NoteDraft | undefined;
+let diagnostics: DiagnosticsState | undefined;
 const conversationCache = new Map<string, ConversationPage>();
 const demoRemoved = new Map<string, Session | Memory>();
 const t = (key: TextKey): string => translate(language, key);
@@ -183,6 +192,8 @@ function visibleItems(): (Session | Memory | TrashEntry)[] {
 function render(): void {
   if (noteDraft && root.querySelector<HTMLDialogElement>("#note-dialog")?.open)
     return;
+  const diagnosticScroll =
+    root.querySelector("#diagnostics-dialog")?.scrollTop ?? 0;
   const active = document.activeElement as HTMLInputElement | null;
   const focusId = active?.id;
   const focusTest = active?.dataset.testid;
@@ -257,6 +268,7 @@ function render(): void {
     copiedMessage,
     activeSession,
     conversation,
+    conversationSearch,
     targetMessage,
     sessionPage,
     pageOffset,
@@ -271,6 +283,7 @@ function render(): void {
     projectLoading,
     projectFailed,
     noteDraft,
+    diagnostics,
     items,
   });
   const activityTable = root.querySelector<HTMLDetailsElement>(
@@ -281,6 +294,13 @@ function render(): void {
   if (all)
     all.indeterminate =
       selected.size > 0 && selected.size < selectableItems().length;
+  const diagnosticDialog = root.querySelector<HTMLDialogElement>(
+    "#diagnostics-dialog",
+  );
+  if (diagnosticDialog) {
+    diagnosticDialog.showModal();
+    diagnosticDialog.scrollTop = diagnosticScroll;
+  }
   const focusTarget = focusId
     ? document.getElementById(focusId)
     : focusOpen
@@ -343,6 +363,7 @@ function closeDetail(): void {
   sessionRequest++;
   activeSession = undefined;
   conversation = undefined;
+  conversationSearch = undefined;
   targetMessage = undefined;
   detailId = "";
   readingMode = false;
@@ -365,12 +386,16 @@ function openItem(
       ? catalog.sessions.find((item) => item.id === id)
       : undefined;
   conversation = undefined;
+  conversationSearch =
+    view === "sessions" && !noteId && filters.query.trim()
+      ? { query: filters.query, index: 0, loading: true }
+      : undefined;
   targetMessage = position ?? activeSession?.hit?.position;
   render();
   root.querySelector(".detail-content")?.scrollTo(0, 0);
   if (view !== "sessions" && view !== "activity") return;
   if (activeSession) {
-    void loadConversation();
+    openConversation();
   } else if (catalog.paged) {
     const params = new URLSearchParams();
     if (noteId) {
@@ -386,7 +411,7 @@ function openItem(
         activeSession = result as Session;
         mobileDetail = true;
         if (activeSession.review) reviews[id] = activeSession.review;
-        void loadConversation();
+        openConversation();
       })
       .catch((failure: unknown) => {
         if (request === sessionRequest) {
@@ -399,13 +424,20 @@ function openItem(
       });
   }
 }
-function scrollToMessage(): void {
+function openConversation(): void {
+  void loadConversation();
+  if (conversationSearch?.query && activeSession?.has_transcript !== false)
+    findInConversation(conversationSearch.query);
+}
+
+function scrollToMessage(focus: boolean): void {
   if (targetMessage === undefined) return;
   const message = root.querySelector<HTMLElement>(
     `article[data-position="${targetMessage}"]`,
   );
   message?.scrollIntoView({ block: "nearest" });
   if (
+    focus &&
     message &&
     (view === "activity" || document.activeElement?.closest(".detail-panel"))
   )
@@ -420,7 +452,8 @@ function cacheConversation(key: string, page: ConversationPage): void {
 }
 async function loadConversation(
   offset = Math.floor((targetMessage ?? 0) / 40) * 40,
-): Promise<void> {
+  focus = true,
+): Promise<ConversationSearch["failure"]> {
   const session = activeSession;
   if (!session) return;
   const current: ConversationState = {
@@ -434,14 +467,14 @@ async function loadConversation(
   if (!catalog.paged || session.has_transcript === false) {
     current.page = embeddedConversation(session);
     render();
-    scrollToMessage();
+    scrollToMessage(focus);
     return;
   }
   const key = `${session.id}/${session.version}/${offset}`;
   current.page = conversationCache.get(key);
   if (current.page) {
     render();
-    scrollToMessage();
+    scrollToMessage(focus);
     return;
   }
   current.loading = true;
@@ -458,23 +491,88 @@ async function loadConversation(
     current.page = result;
     cacheConversation(key, result);
   } catch (failure) {
-    if (
-      conversation === current &&
-      view === "activity" &&
-      failure instanceof RequestError &&
-      [404, 409].includes(failure.status)
-    ) {
+    const changed =
+      failure instanceof RequestError && [404, 409].includes(failure.status);
+    if (conversation === current && view === "activity" && changed) {
       closeProjectReader();
       notice = t("projectConversationChanged");
       void refreshProjects();
     }
     current.failed = true;
+    return changed ? "changed" : "unavailable";
   } finally {
     if (conversation === current) {
       current.loading = false;
       render();
-      scrollToMessage();
+      scrollToMessage(focus);
     }
+  }
+}
+function findInConversation(query: string, index = 0, debounce = false): void {
+  window.clearTimeout(conversationSearchTimer);
+  const state: ConversationSearch = {
+    query,
+    index,
+    loading: !!normalizeLiteral(query),
+  };
+  conversationSearch = state;
+  if (!index || !state.loading) targetMessage = undefined;
+  render();
+  if (!state.loading) return;
+  if (debounce)
+    conversationSearchTimer = window.setTimeout(
+      () => void loadConversationMatch(state),
+      160,
+    );
+  else void loadConversationMatch(state);
+}
+
+function closeConversationSearch(): void {
+  window.clearTimeout(conversationSearchTimer);
+  conversationSearch = undefined;
+  targetMessage = undefined;
+  render();
+  document.getElementById("conversation-find-toggle")?.focus();
+}
+
+async function loadConversationMatch(state: ConversationSearch): Promise<void> {
+  const session = activeSession;
+  if (conversationSearch !== state || !session) return;
+  try {
+    let match: ConversationMatch;
+    if (catalog.paged) {
+      const params = new URLSearchParams({
+        q: state.query,
+        offset: String(state.index),
+        version: session.version,
+      });
+      match = (await api(
+        `/api/sessions/${encodeURIComponent(session.id)}/matches?${params}`,
+      )) as ConversationMatch;
+    } else {
+      const needle = normalizeLiteral(state.query);
+      let total = 0;
+      let position = null;
+      session.messages.forEach((message, index) => {
+        if (!normalizeLiteral(message.text).includes(needle)) return;
+        if (total === state.index) position = index;
+        total++;
+      });
+      match = { total, position };
+    }
+    if (conversationSearch !== state) return;
+    state.match = match;
+    targetMessage = match.position ?? undefined;
+    if (match.position != null)
+      state.failure = await loadConversation(undefined, false);
+  } catch (failure) {
+    state.failure =
+      failure instanceof RequestError && [404, 409].includes(failure.status)
+        ? "changed"
+        : "unavailable";
+  } finally {
+    state.loading = false;
+    if (conversationSearch === state) render();
   }
 }
 function showError(failure: unknown): void {
@@ -640,6 +738,27 @@ function showNote(draft: NoteDraft): void {
 function copyText(value: string): Promise<void> {
   return navigator.clipboard.writeText(value);
 }
+async function showDiagnostics(): Promise<void> {
+  if (diagnostics?.loading) return;
+  const state = { report: diagnostics?.report, loading: true, failed: false };
+  diagnostics = state;
+  render();
+  try {
+    state.report = (await api("/api/diagnostics")) as DiagnosticsReport;
+  } catch {
+    state.failed = true;
+  } finally {
+    state.loading = false;
+    if (diagnostics === state) render();
+  }
+}
+
+function closeDiagnostics(): void {
+  diagnostics = undefined;
+  render();
+  root.querySelector<HTMLElement>('[data-action="diagnostics-open"]')?.focus();
+}
+
 function exportNote(note: Note): void {
   const url = URL.createObjectURL(
     new Blob([noteMarkdown(note)], { type: "text/markdown;charset=UTF-8" }),
@@ -726,11 +845,6 @@ async function api(path: string, body?: unknown): Promise<unknown> {
   return result;
 }
 async function refresh(cached = false): Promise<void> {
-  const previous = activeSession?.id;
-  const wasMobileDetail = mobileDetail;
-  const previousTab = detailTab;
-  const wasReading = readingMode;
-  const previousMessage = targetMessage;
   const value = await refreshCatalog(cached);
   if (
     !Array.isArray(value.sessions) ||
@@ -740,21 +854,27 @@ async function refresh(cached = false): Promise<void> {
     throw new Error(t("requestFailed"));
   catalog = value;
   conversationCache.clear();
-  if (view !== "activity") closeDetail();
   if (view === "sessions") {
     await fetchSessions();
-    const session = sessionPage?.sessions.find((row) => row.id === previous);
-    if (session) {
-      openItem(session.id, previousMessage);
-      mobileDetail = wasMobileDetail;
-      detailTab = previousTab;
-      readingMode = wasReading;
+    if (view === "sessions") {
+      const previous = activeSession;
+      const session = sessionPage?.sessions.find(
+        (row) => row.id === previous?.id,
+      );
+      if (session && previous) {
+        activeSession = session;
+        if (session.version !== previous.version) {
+          if (conversationSearch?.query)
+            findInConversation(conversationSearch.query);
+          else void loadConversation(conversation?.offset, false);
+        }
+      } else closeDetail();
+      openFirstSession();
       render();
     }
-    openFirstSession();
   } else if (view === "activity") {
     await refreshProjects();
-  }
+  } else closeDetail();
   if (catalog.background_index) void monitorBackgroundIndex();
 }
 function openFirstSession(): void {
@@ -905,6 +1025,11 @@ root.addEventListener("input", (event) => {
     filters.query = input.value;
     scheduleSearch();
     render();
+  } else if (
+    input.id === "conversation-find" &&
+    !(event as InputEvent).isComposing
+  ) {
+    findInConversation(input.value, 0, true);
   } else if (input.id === "project-search") {
     projectQuery = input.value;
     projectIndexScroll = 0;
@@ -952,6 +1077,28 @@ root.addEventListener("click", async (event) => {
     return;
   }
   const action = target.dataset.action ?? "";
+  if (action === "conversation-find-open") {
+    conversationSearch ??= { query: "", index: 0, loading: false };
+    render();
+    document.getElementById("conversation-find")?.focus();
+    return;
+  }
+  if (action === "conversation-find-close") {
+    closeConversationSearch();
+    return;
+  }
+  if (
+    action === "conversation-find-previous" ||
+    action === "conversation-find-next"
+  ) {
+    if (conversationSearch && target.getAttribute("aria-disabled") !== "true")
+      findInConversation(
+        conversationSearch.query,
+        conversationSearch.index +
+          (action === "conversation-find-previous" ? -1 : 1),
+      );
+    return;
+  }
   if (action === "home" || action.startsWith("view-")) {
     event.preventDefault();
     view = action === "home" ? "sessions" : (action.slice(5) as View);
@@ -966,6 +1113,25 @@ root.addEventListener("click", async (event) => {
     render();
     return;
   }
+  if (action === "diagnostics-open" || action === "diagnostics-refresh") {
+    await showDiagnostics();
+    return;
+  }
+  if (action === "diagnostics-close") {
+    closeDiagnostics();
+    return;
+  }
+  if (action === "diagnostics-copy" && diagnostics?.report) {
+    const state = diagnostics;
+    try {
+      await copyText(diagnosticsText(diagnostics.report, language));
+      state.copyStatus = "copied";
+    } catch {
+      state.copyStatus = "failed";
+    }
+    if (diagnostics === state) render();
+    return;
+  }
   if (action === "theme") {
     theme = theme === "light" ? "dark" : "light";
     persist("theme", theme);
@@ -975,8 +1141,8 @@ root.addEventListener("click", async (event) => {
     reviews = {};
     clearFilters();
     closeDetail();
-    detailId = catalog.sessions[0]?.id ?? "";
     view = "sessions";
+    if (catalog.sessions[0]) openItem(catalog.sessions[0].id);
     mobileDetail = false;
     notice = t("resetDone");
     error = "";
@@ -1236,6 +1402,27 @@ root.addEventListener("click", async (event) => {
 });
 root.addEventListener("keydown", (event) => {
   const target = event.target as HTMLElement;
+  if (event.key === "Escape" && target.closest(".conversation-findbar")) {
+    event.stopPropagation();
+    event.preventDefault();
+    closeConversationSearch();
+    return;
+  }
+  if (
+    event.key === "Enter" &&
+    !event.isComposing &&
+    target.id === "conversation-find" &&
+    conversationSearch
+  ) {
+    event.preventDefault();
+    const state = conversationSearch;
+    if (state.loading) return;
+    const next = state.index + (event.shiftKey ? -1 : 1);
+    if (state.failure) findInConversation(state.query, state.index);
+    else if (state.match && next >= 0 && next < state.match.total)
+      findInConversation(state.query, next);
+    return;
+  }
   if (
     target.getAttribute("role") === "tab" &&
     ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)
@@ -1309,6 +1496,19 @@ document.addEventListener("keydown", (event) => {
       ?.scrollIntoView({ block: "nearest" });
   }
 });
+root.addEventListener(
+  "cancel",
+  (event) => {
+    if (
+      event.target instanceof HTMLDialogElement &&
+      event.target.id === "diagnostics-dialog"
+    ) {
+      event.preventDefault();
+      closeDiagnostics();
+    }
+  },
+  true,
+);
 root.addEventListener("submit", (event) => void saveNote(event));
 root.addEventListener(
   "cancel",

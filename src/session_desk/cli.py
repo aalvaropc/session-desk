@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import argparse
-import webbrowser
+import subprocess
+import sys
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Optional, Sequence
@@ -11,6 +12,7 @@ from .config import Settings
 from .demo import demo_store
 from .rendering import build_catalog, render_page
 from .server import make_server
+from .services.diagnostics import cached_report, report_text
 from .services.workspace import Workspace, workspace_path
 from .sessions import SessionStore
 
@@ -23,7 +25,7 @@ def parse_settings(arguments: Optional[Sequence[str]] = None) -> Settings:
     parser.add_argument(
         "action",
         nargs="?",
-        choices=("start", "status", "stop", "reindex"),
+        choices=("start", "status", "stop", "reindex", "doctor"),
         help="manage a local background workspace",
     )
     parser.add_argument("--managed-instance", help=argparse.SUPPRESS)
@@ -60,6 +62,9 @@ def parse_settings(arguments: Optional[Sequence[str]] = None) -> Settings:
         dest="search",
         help="search full transcripts and memory bodies during scanning",
     )
+    parser.add_argument(
+        "--redact", action="store_true", help="omit provider paths from the doctor report"
+    )
     arguments_parsed = parser.parse_args(arguments)
     if arguments_parsed.action and (
         arguments_parsed.static or arguments_parsed.serve or arguments_parsed.managed_instance
@@ -87,6 +92,15 @@ def parse_settings(arguments: Optional[Sequence[str]] = None) -> Settings:
         )
     ):
         parser.error("--demo uses isolated sample data and cannot be combined with provider roots")
+    if arguments_parsed.redact and arguments_parsed.action != "doctor":
+        parser.error("--redact applies to doctor")
+    if arguments_parsed.action == "doctor" and (
+        arguments_parsed.demo
+        or arguments_parsed.open_browser
+        or arguments_parsed.project
+        or arguments_parsed.search
+    ):
+        parser.error("doctor accepts provider roots and --redact")
     if arguments_parsed.action == "reindex" and any(
         (
             arguments_parsed.demo,
@@ -101,8 +115,72 @@ def parse_settings(arguments: Optional[Sequence[str]] = None) -> Settings:
     return Settings(**values)
 
 
+def open_browser(url: str, timeout: float = 1.0) -> None:
+    try:
+        opener = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import sys, webbrowser; sys.exit(0 if webbrowser.open(sys.argv[1]) else 1)",
+                url,
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        opened = False
+    else:
+        try:
+            opened = opener.wait(timeout=timeout) == 0
+        except subprocess.TimeoutExpired:
+            opener.kill()
+            opener.wait()
+            opened = False
+    if not opened:
+        print(f"Open this URL in your browser: {url}", flush=True)
+
+
+def doctor(settings: Settings) -> None:
+    instance = background.running_instance()
+    explicit_roots = (settings.claude_home, settings.codex_home, settings.antigravity_home)
+    fields = {"claude": "claude_home", "codex": "codex_home", "antigravity": "antigravity_home"}
+    requested_store = SessionStore(*explicit_roots) if any(explicit_roots) else None
+    matches = instance is not None and (
+        requested_store is None
+        or all(
+            str(requested_store.roots[name]) == instance.configuration.get(field)
+            for name, field in fields.items()
+        )
+    )
+    if instance is not None and matches:
+        try:
+            report = background.control(instance, "/api/diagnostics")
+        except (OSError, ValueError):
+            pass
+        else:
+            print(report_text(report, redact=settings.redact))
+            return
+
+    if requested_store is None and instance is not None:
+        requested_store = SessionStore(
+            **{field: instance.configuration.get(field) for field in fields.values()}
+        )
+    store = requested_store or SessionStore()
+    index = workspace_path(background.state_directory(), store)
+    report = cached_report(store.roots, index, url=instance.url if instance is not None else None)
+    print(
+        report_text(
+            report, redact=settings.redact, different_roots=instance is not None and not matches
+        )
+    )
+
+
 def main(arguments: Optional[Sequence[str]] = None) -> None:
     settings = parse_settings(arguments)
+    if settings.action == "doctor":
+        doctor(settings)
+        return
     if settings.action == "reindex":
         store = SessionStore(settings.claude_home, settings.codex_home, settings.antigravity_home)
         rebuild_path = workspace_path(background.state_directory(), store)
@@ -118,9 +196,9 @@ def main(arguments: Optional[Sequence[str]] = None) -> None:
         try:
             if settings.action == "start":
                 instance = background.start(settings)
-                print(f"Session Desk is running in the background: {instance.url}")
+                print(f"Session Desk is running in the background: {instance.url}", flush=True)
                 if settings.open_browser:
-                    webbrowser.open(instance.url)
+                    open_browser(instance.url)
             elif settings.action == "status":
                 current_instance = background.running_instance()
                 print(
@@ -167,7 +245,7 @@ def main(arguments: Optional[Sequence[str]] = None) -> None:
                 background.publish(settings.managed_instance, server.token, server.origin, settings)
             print(f"Session Desk: {server.origin}\nPress Ctrl+C to stop.", flush=True)
             if settings.open_browser:
-                webbrowser.open(server.origin)
+                open_browser(server.origin)
             try:
                 server.serve_forever()
             except KeyboardInterrupt:
@@ -185,7 +263,7 @@ def main(arguments: Optional[Sequence[str]] = None) -> None:
             f"{len(catalog['sessions'])} sessions, {len(catalog['memories'])} memories: {settings.output}"
         )
         if settings.open_browser:
-            webbrowser.open(settings.output.resolve().as_uri())
+            open_browser(settings.output.resolve().as_uri())
 
 
 if __name__ == "__main__":

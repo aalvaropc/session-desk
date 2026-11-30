@@ -50,6 +50,54 @@ test("finds full conversations beyond the preview for Claude and Codex", async (
   }
 });
 
+test("steps through search hits on different pages and renders Markdown locally", async ({
+  page,
+}) => {
+  await page.goto("http://127.0.0.1:8768");
+  await page.getByTestId("language-select").selectOption("en");
+  await page.getByTestId("search").fill("Review checkpoint");
+  await expect(page.getByTestId("session-row")).toHaveCount(1);
+  await page.getByTestId("row-open").click();
+  const search = page.getByRole("searchbox", { name: "Find in conversation" });
+  await expect(search).toHaveValue("Review checkpoint");
+  await expect(page.getByTestId("conversation-match-count")).toHaveText(
+    "1 / 2",
+  );
+  const hit = page.locator(".message-hit");
+  await expect(hit.locator("strong mark")).toHaveText("Review checkpoint");
+  await expect(hit.locator("ol li")).toHaveText("Check the example");
+  await expect(hit.locator("pre code")).toContainText("example output");
+  await expect(hit.getByRole("table")).toContainText("Test");
+  await expect(hit.getByText("<em>Literal markup</em>")).toBeVisible();
+  await expect(hit.locator("img, em")).toHaveCount(0);
+  await page.getByRole("button", { name: "Next match" }).press("Enter");
+  await expect(page.getByTestId("conversation-match-count")).toHaveText(
+    "2 / 2",
+  );
+  await expect(hit).toContainText("synthetic middle message 43");
+  await expect(page.getByRole("button", { name: "Next match" })).toBeFocused();
+  await page.getByRole("button", { name: "Previous match" }).click();
+  await expect(hit).toContainText("synthetic middle message 1");
+  await search.fill("strasse");
+  await expect(hit.locator(".message-text mark")).toHaveText("Straße");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(search).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+  await search.fill("unknown query");
+  await expect(page.getByTestId("conversation-match-count")).toHaveText(
+    "0 matches",
+  );
+  await search.press("Escape");
+  await expect(
+    page.getByRole("button", { name: "Find in conversation" }),
+  ).toBeFocused();
+  await page.getByRole("button", { name: "Back to list" }).click();
+  await expect(page.getByTestId("search")).toHaveValue("Review checkpoint");
+  await expect(page.getByTestId("row-open")).toBeFocused();
+});
+
 test("searches a saved transcript, copies context and creates a persistent linked note", async ({
   page,
   context,
@@ -83,7 +131,9 @@ test("searches a saved transcript, copies context and creates a persistent linke
   await page.locator('input[name="title"]').fill("Synthetic decision");
   await page.locator('textarea[name="body"]').fill("Keep the source visible.");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(page.getByRole("status")).toContainText("Note saved");
+  await expect(
+    page.getByRole("status").filter({ hasText: "Note saved" }),
+  ).toBeVisible();
   await page.reload();
   await page.getByTestId("nav-memories").click();
   await expect(
@@ -201,14 +251,55 @@ test("opens Antigravity CLI, App and IDE and drills into activity", async ({
   await expect(session).toBeFocused();
 });
 
+test("opens diagnostics and copies a report without private paths", async ({
+  page,
+  context,
+}) => {
+  await page.goto("http://127.0.0.1:8768");
+  await page.getByTestId("language-select").selectOption("en");
+  await expect(page.getByTestId("session-row")).toHaveCount(16);
+  const trigger = page.getByTestId("diagnostics-open");
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "Diagnostics" });
+  await expect(
+    dialog.getByText("Last completed scan", { exact: false }),
+  ).toBeVisible();
+  await expect(dialog.getByText("Antigravity", { exact: true })).toBeVisible();
+  const refreshReport = dialog.getByRole("button", { name: "Refresh report" });
+  await refreshReport.press("Enter");
+  await expect(refreshReport).toBeFocused();
+  await expect(refreshReport).toHaveAttribute("aria-disabled", "false");
+  const roots = await dialog
+    .locator(".diagnostic-providers code")
+    .allTextContents();
+  expect(roots).toHaveLength(3);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await dialog.getByRole("button", { name: "Copy redacted report" }).click();
+  await expect(dialog.getByRole("status")).toHaveText("Report copied");
+  const copy = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copy).toContain("Antigravity");
+  for (const root of roots) expect(copy).not.toContain(root);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+});
+
 test("shows indexing status while browsing the cached catalog", async ({
   page,
 }) => {
   let indexing = true;
+  let revision = 0;
+  await page.route("**/api/catalog?cached=1", async (route) => {
+    const response = await route.fetch();
+    const catalog = await response.json();
+    if (indexing) revision = (catalog.index_revision ?? 0) + 1;
+    else catalog.index_revision = revision;
+    await route.fulfill({ response, json: catalog });
+  });
   await page.route("**/api/progress", (route) =>
     indexing
       ? route.fulfill({ json: { phase: "index", completed: 2, total: 15 } })
-      : route.continue(),
+      : route.fulfill({ json: { phase: "idle", revision } }),
   );
   await page.goto("http://127.0.0.1:8768");
   await page.getByTestId("language-select").selectOption("en");
@@ -218,7 +309,26 @@ test("shows indexing status while browsing the cached catalog", async ({
   await expect(page.getByTestId("session-row")).toHaveCount(16);
   await expect(page.getByTestId("copy-command")).toBeEnabled();
   await expect(page.getByTestId("refresh")).toBeDisabled();
+  await page.getByRole("button", { name: "Find in conversation" }).click();
+  const search = page.getByRole("searchbox", { name: "Find in conversation" });
+  await search.fill("synthetic middle message");
+  await expect(page.getByTestId("conversation-match-count")).toHaveText(
+    "1 / 44",
+  );
+  await search.press("Enter");
+  await expect(page.getByTestId("conversation-match-count")).toHaveText(
+    "2 / 44",
+  );
+  const refreshed = page.waitForResponse((response) =>
+    response.url().endsWith("/api/catalog?cached=1"),
+  );
   indexing = false;
+  await refreshed;
   await expect(page.getByTestId("index-progress")).toHaveCount(0);
   await expect(page.getByTestId("refresh")).toBeEnabled();
+  await expect(search).toHaveValue("synthetic middle message");
+  await expect(search).toBeFocused();
+  await expect(page.getByTestId("conversation-match-count")).toHaveText(
+    "2 / 44",
+  );
 });

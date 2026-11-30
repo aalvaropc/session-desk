@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, unquote
 
 from .models import Session
 from .rendering import build_catalog, read_asset, render_page
+from .services.diagnostics import build_report, completed_scan, partial_scan
 from .services.project_activity import ProjectPeriod
 from .services.workspace import Workspace, workspace_key
 from .sessions import SessionStore
@@ -52,6 +53,8 @@ class PanelServer(ThreadingHTTPServer):
         self.index_cancelled = threading.Event()
         self.index_revision = 0
         self.index_ready = False
+        self.last_completed_scan: str | None = None
+        self.index_partial = False
         self.background_index = index_path if not search and not demo else None
         super().__init__(("127.0.0.1", port), PanelHandler)
         self.store = store
@@ -64,6 +67,9 @@ class PanelServer(ThreadingHTTPServer):
         self.origin = f"http://127.0.0.1:{self.server_port}"
         try:
             self.workspace = Workspace(store, index_path) if not demo else None
+            if self.workspace is not None:
+                self.last_completed_scan = completed_scan(self.workspace.db)
+                self.index_partial = partial_scan(self.workspace.db)
         except Exception:
             super().server_close()
             raise
@@ -100,8 +106,12 @@ class PanelServer(ThreadingHTTPServer):
         self.index_progress = {"phase": "scan", "revision": self.index_revision}
         try:
             workspace.refresh(grep=self.search, progress=self.report_index_progress)
-        finally:
-            self.index_progress = {"phase": "idle", "revision": self.index_revision}
+        except Exception:
+            self.index_progress = {"phase": "error", "revision": self.index_revision}
+            raise
+        self.last_completed_scan = completed_scan(workspace.db)
+        self.index_partial = False
+        self.index_progress = {"phase": "idle", "revision": self.index_revision}
         library = self.build_library(self.store, list(workspace.rows.values()))
         workspace.library = library
         return library
@@ -188,6 +198,7 @@ class PanelServer(ThreadingHTTPServer):
                 raise IndexCancelled
             yield
             workspace.rows = candidate.rows
+            self.index_partial = True
             self.index_revision += 1
 
     @contextmanager
@@ -203,6 +214,8 @@ class PanelServer(ThreadingHTTPServer):
             workspace.store = candidate.store
             workspace.rows = candidate.rows
             workspace.library = library
+            self.last_completed_scan = completed_scan(candidate.db)
+            self.index_partial = False
             self.index_revision += 1
             self.index_ready = True
             self.index_progress = {"phase": "idle", "revision": self.index_revision}
@@ -211,6 +224,35 @@ class PanelServer(ThreadingHTTPServer):
         return self.background_index is not None and self.index_progress["phase"] in (
             "scan",
             "index",
+        )
+
+    def diagnostics(self) -> dict[str, Any]:
+        workspace = self.workspace
+        last_completed_at = self.last_completed_scan
+        progress = self.index_progress
+        phase = str(progress["phase"])
+        partial = workspace is not None and (
+            self.index_partial or (phase in ("scan", "index") and not last_completed_at)
+        )
+        rows = (
+            (
+                (row.provider, row.has_transcript, row.message_count)
+                for row in workspace.scoped_rows(self.project or "", bool(self.search))
+            )
+            if workspace is not None and (workspace.rows or last_completed_at or partial)
+            else None
+        )
+        return build_report(
+            self.store.roots,
+            rows,
+            url=self.origin,
+            managed=self.instance_id is not None,
+            phase="unscanned" if rows is None and phase == "idle" else phase,
+            last_completed_at=last_completed_at,
+            partial=partial,
+            scoped=bool(self.project or self.search),
+            warning_count=len(self.store.warnings),
+            progress=progress,
         )
 
     def ready_workspace(self) -> Workspace:
@@ -294,6 +336,9 @@ class PanelHandler(BaseHTTPRequestHandler):
             return
         if self.path == "/" and self.server.mode == "local":
             self.reply(200, render_page(self.server.bootstrap()), "text/html; charset=utf-8")
+            return
+        if self.path == "/api/diagnostics":
+            self.reply(200, self.server.diagnostics())
             return
         if self.path == "/api/progress":
             self.reply(200, self.server.index_progress)
@@ -380,25 +425,24 @@ class PanelHandler(BaseHTTPRequestHandler):
                 self.reply(200, workspace.projects(scope, grep))
         elif path in ("/api/sessions", "/api/search", "/api/activity"):
             self.get_session_list(path, {key: values[-1] for key, values in params.items()})
-        elif match := re.fullmatch(r"/api/sessions/([^/]+)(/messages)?", path):
+        elif match := re.fullmatch(r"/api/sessions/([^/]+)(/messages|/matches)?", path):
             identifier = unquote(match.group(1))
+            action = match.group(2)
             if not SESSION_ID.fullmatch(identifier):
                 self.reply(404, {"error": "Session not found", "code": "not_found"})
                 return
-            if match.group(2) and "offset" not in params:
+            if action == "/messages" and "offset" not in params:
                 self.get_full_messages(identifier)
                 return
             if not self.server.visible_session(identifier):
                 self.reply(404, {"error": "Session not found", "code": "not_found"})
                 return
             workspace = self.server.ready_workspace()
-            if not match.group(2):
-                if (
-                    "version" in params
-                    and params["version"][-1] != workspace.rows[identifier].version
-                ):
-                    self.reply(409, {"error": "Conversation changed. Refresh the workspace."})
-                    return
+            current_version = workspace.rows[identifier].version
+            if params.get("version", [current_version])[-1] != current_version:
+                self.reply(409, {"error": "Conversation changed. Refresh the workspace."})
+                return
+            if action is None:
                 if "note" in params and not workspace.note_source_is_current(
                     params["note"][-1], identifier, int(params.get("position", ["-1"])[-1])
                 ):
@@ -412,14 +456,14 @@ class PanelHandler(BaseHTTPRequestHandler):
                     return
                 self.reply(200, workspace.session_detail(identifier))
                 return
-            offset = int(params["offset"][-1])
+            offset = int(params.get("offset", ["0"])[-1])
             if not 0 <= offset <= 10_000_000:
                 raise ValueError("Invalid offset")
-            if (
-                params.get("version", [workspace.rows[identifier].version])[-1]
-                != workspace.rows[identifier].version
-            ):
-                self.reply(409, {"error": "Conversation changed. Refresh the workspace."})
+            if action == "/matches":
+                needle = params.get("q", [""])[-1]
+                if len(needle) > 500 or "version" not in params:
+                    raise ValueError("Invalid conversation search")
+                self.reply(200, workspace.message_match(identifier, needle, offset))
                 return
             page = workspace.message_page(identifier, offset)
             if page is None:
