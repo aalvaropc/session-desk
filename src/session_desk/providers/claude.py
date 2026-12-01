@@ -6,8 +6,35 @@ import os
 from pathlib import Path
 from typing import Callable
 
-from ..models import Message
-from .common import timestamp
+from ..models import LoadedMemory, Message
+from .common import readable, text_content, timestamp
+
+
+def message_text(record: dict) -> str:
+    message = record.get("message")
+    return text_content(message.get("content")) if isinstance(message, dict) else ""
+
+
+def context_kind(record: dict, text: str) -> str | None:
+    if record.get("type") == "user" and record.get("isMeta") is True:
+        return "skill" if text.lstrip().startswith("Base directory for this skill: ") else "context"
+    return None
+
+
+def loaded_memory(record: dict) -> LoadedMemory | None:
+    attachment = record.get("attachment")
+    if not isinstance(attachment, dict) or attachment.get("type") != "nested_memory":
+        return None
+    content = attachment.get("content")
+    text = content.get("content") if isinstance(content, dict) else content
+    path = attachment.get("displayPath") or attachment.get("path")
+    if not isinstance(text, str) or not text.strip() or not isinstance(path, str):
+        return None
+    return {
+        "name": path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1],
+        "text": text,
+        "after": False,
+    }
 
 
 def load_history(path=None) -> dict:
@@ -41,21 +68,31 @@ def extract(
     match = None
     needle = grep.lower() if grep else None
     tail: collections.deque[dict] = collections.deque(maxlen=150)
-    from .common import readable, records, snippet, text_content
+    memories: list[LoadedMemory] = []
+    from .common import records, snippet
 
     for i, obj in enumerate(records(path, checkpoint=checkpoint)):
         typ = obj.get("type")
+        txt = ""
         if typ in ("user", "assistant"):
             n_msgs += 1
             activity = max(activity, timestamp(obj.get("timestamp")))
             if previews:
                 tail.append(obj)
-            message = obj.get("message")
-            txt = text_content(message.get("content")) if isinstance(message, dict) else ""
+            txt = message_text(obj)
             if dialogue is not None and readable(txt):
-                dialogue.append({"role": typ, "text": txt.strip().replace("\r", "")})
+                item: Message = {"role": typ, "text": txt.strip().replace("\r", "")}
+                if kind := context_kind(obj, txt):
+                    item["context_kind"] = kind
+                if memories:
+                    item["loaded_memories"] = memories
+                    memories = []
+                dialogue.append(item)
             if needle and match is None:
                 match = snippet(txt, needle) or None
+        elif typ == "attachment" and dialogue is not None:
+            if memory := loaded_memory(obj):
+                memories.append(memory)
         if typ == "custom-title":
             value = obj.get("customTitle")
             if isinstance(value, str):
@@ -66,11 +103,13 @@ def extract(
             cwd = obj["cwd"]
         if not branch and isinstance(obj.get("gitBranch"), str):
             branch = obj["gitBranch"]
-        if first is None and typ == "user":
-            message = obj.get("message")
-            txt = text_content(message.get("content")) if isinstance(message, dict) else ""
+        if first is None and typ == "user" and not context_kind(obj, txt):
             if readable(txt):
                 first = txt.strip()
+    if dialogue and memories:
+        for memory in memories:
+            memory["after"] = True
+        dialogue[-1].setdefault("loaded_memories", []).extend(memories)
     prompts = hist.get(sid, [])
     if first is None and prompts:
         first = prompts[0]
@@ -80,12 +119,13 @@ def extract(
         typ = obj.get("type")
         if typ not in ("user", "assistant"):
             continue
-        message = obj.get("message")
-        txt = text_content(message.get("content")) if isinstance(message, dict) else ""
-        txt = txt.strip()
+        txt = message_text(obj).strip()
         if not readable(txt):
             continue
-        msgs.append({"r": "u" if typ == "user" else "a", "t": txt.replace("\r", "")[:600]})
+        preview = {"r": "u" if typ == "user" else "a", "t": txt.replace("\r", "")[:600]}
+        if kind := context_kind(obj, txt):
+            preview["context_kind"] = kind
+        msgs.append(preview)
     return {
         "id": sid,
         "sid": sid,
@@ -106,18 +146,19 @@ def extract(
     }
 
 
-def load_messages(path: str) -> list[Message]:
+def load_messages(path: str, *, include_context: bool = False) -> list[Message]:
     """Return the complete readable conversation, without the catalog's preview limits."""
-    from .common import readable, records, text_content
+    from .common import records
 
     result: list[Message] = []
+    if include_context:
+        extract(path, {}, dialogue=result, previews=False)
+        return result
     for obj in records(path):
         typ = obj.get("type")
         if typ not in ("user", "assistant"):
             continue
-        message = obj.get("message")
-        txt = text_content(message.get("content")) if isinstance(message, dict) else ""
-        txt = txt.strip()
+        txt = message_text(obj).strip()
         if readable(txt):
             result.append({"role": typ, "text": txt.replace("\r", "")})
     return result

@@ -47,7 +47,7 @@ import {
   localProjects,
   noteMarkdown,
 } from "./analysis.js";
-import { normalizeLiteral } from "./transcript.js";
+import { matchesSearch, searchPattern } from "./search.js";
 
 const root = document.querySelector<HTMLDivElement>("#app")!;
 let bootstrap: Bootstrap;
@@ -199,6 +199,15 @@ function render(): void {
   const focusTest = active?.dataset.testid;
   const focusAction = active?.dataset.action;
   const focusPosition = active?.dataset.position;
+  const focusContext = active?.dataset.contextSummary;
+  const contextStates = new Map(
+    [
+      ...root.querySelectorAll<HTMLDetailsElement>("details.loaded-context"),
+    ].map((item) => [
+      item.dataset.contextKey,
+      { open: item.open, match: item.dataset.contextMatch },
+    ]),
+  );
   const focusOpen = active?.dataset.open;
   const focusSelect = active?.dataset.select;
   const selectionStart =
@@ -290,6 +299,17 @@ function render(): void {
     "#project-activity-values",
   );
   if (activityTable && activityTableOpen) activityTable.open = true;
+  for (const item of root.querySelectorAll<HTMLDetailsElement>(
+    "details.loaded-context",
+  )) {
+    const previous = contextStates.get(item.dataset.contextKey);
+    if (
+      previous &&
+      (!item.dataset.contextMatch ||
+        item.dataset.contextMatch === previous.match)
+    )
+      item.open = previous.open;
+  }
   const all = root.querySelector<HTMLInputElement>("#select-all");
   if (all)
     all.indeterminate =
@@ -303,23 +323,27 @@ function render(): void {
   }
   const focusTarget = focusId
     ? document.getElementById(focusId)
-    : focusOpen
+    : focusContext
       ? root.querySelector<HTMLElement>(
-          `[data-open="${CSS.escape(focusOpen)}"]`,
+          `[data-context-summary="${CSS.escape(focusContext)}"]`,
         )
-      : focusSelect
+      : focusOpen
         ? root.querySelector<HTMLElement>(
-            `[data-select="${CSS.escape(focusSelect)}"]`,
+            `[data-open="${CSS.escape(focusOpen)}"]`,
           )
-        : focusAction
+        : focusSelect
           ? root.querySelector<HTMLElement>(
-              `[data-action="${CSS.escape(focusAction)}"]${focusPosition === undefined ? "" : `[data-position="${CSS.escape(focusPosition)}"]`}`,
+              `[data-select="${CSS.escape(focusSelect)}"]`,
             )
-          : focusTest
+          : focusAction
             ? root.querySelector<HTMLElement>(
-                `[data-testid="${CSS.escape(focusTest)}"]`,
+                `[data-action="${CSS.escape(focusAction)}"]${focusPosition === undefined ? "" : `[data-position="${CSS.escape(focusPosition)}"]`}`,
               )
-            : null;
+            : focusTest
+              ? root.querySelector<HTMLElement>(
+                  `[data-testid="${CSS.escape(focusTest)}"]`,
+                )
+              : null;
   focusTarget?.focus({ preventScroll: true });
   if (selectionStart !== null && focusTarget instanceof HTMLInputElement)
     focusTarget.setSelectionRange(selectionStart, selectionStart);
@@ -513,7 +537,7 @@ function findInConversation(query: string, index = 0, debounce = false): void {
   const state: ConversationSearch = {
     query,
     index,
-    loading: !!normalizeLiteral(query),
+    loading: !!searchPattern(query),
   };
   conversationSearch = state;
   if (!index || !state.loading) targetMessage = undefined;
@@ -550,11 +574,11 @@ async function loadConversationMatch(state: ConversationSearch): Promise<void> {
         `/api/sessions/${encodeURIComponent(session.id)}/matches?${params}`,
       )) as ConversationMatch;
     } else {
-      const needle = normalizeLiteral(state.query);
+      const pattern = searchPattern(state.query)!;
       let total = 0;
       let position = null;
       session.messages.forEach((message, index) => {
-        if (!normalizeLiteral(message.text).includes(needle)) return;
+        if (!matchesSearch(message.text, pattern)) return;
         if (total === state.index) position = index;
         total++;
       });
@@ -826,20 +850,81 @@ class RequestError extends Error {
     super(message);
   }
 }
+
+let panelToken = bootstrap.token;
+let reconnecting: Promise<boolean> | undefined;
+
+async function reconnectLocal(failedToken: string | null): Promise<boolean> {
+  if (panelToken && panelToken !== failedToken) return true;
+  reconnecting ??= (async () => {
+    try {
+      const response = await fetch("/", {
+        cache: "no-store",
+        mode: "same-origin",
+        redirect: "error",
+      });
+      if (
+        !response.ok ||
+        !response.headers.get("Content-Type")?.startsWith("text/html")
+      )
+        return false;
+      const doc = new DOMParser().parseFromString(
+        await response.text(),
+        "text/html",
+      );
+      const startup = JSON.parse(
+        doc.getElementById("app-data")?.textContent ?? "{}",
+      ) as Partial<Bootstrap>;
+      if (
+        startup.mode !== "local" ||
+        !bootstrap.workspace_id ||
+        startup.workspace_id !== bootstrap.workspace_id ||
+        typeof startup.token !== "string" ||
+        !startup.token ||
+        startup.token === failedToken
+      )
+        return false;
+      panelToken = startup.token;
+      return true;
+    } catch {
+      return false;
+    }
+  })().finally(() => {
+    reconnecting = undefined;
+  });
+  return reconnecting;
+}
+
 async function api(path: string, body?: unknown): Promise<unknown> {
   if (catalog.mode !== "local") throw new Error(t("readOnly"));
-  const response = await fetch(path, {
-    method: body ? "POST" : "GET",
-    headers: {
-      "X-Panel-Token": catalog.token ?? "",
-      ...(body ? { "Content-Type": "application/json" } : {}),
-    },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-  });
-  const result = (await response.json()) as { error?: string };
+  const send = (token: string | null) =>
+    fetch(path, {
+      method: body ? "POST" : "GET",
+      headers: {
+        "X-Panel-Token": token ?? "",
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+  const token = panelToken;
+  let response = await send(token);
+  let result = (await response.json()) as { error?: string; code?: string };
+  if (
+    !body &&
+    response.status === 403 &&
+    result.code === "unauthorized" &&
+    (await reconnectLocal(token))
+  ) {
+    response = await send(panelToken);
+    result = await response.json();
+  }
   if (!response.ok)
     throw new RequestError(
-      typeof result.error === "string" ? result.error : t("requestFailed"),
+      result.code === "unauthorized"
+        ? t("localAccessExpired")
+        : typeof result.error === "string"
+          ? result.error
+          : t("requestFailed"),
       response.status,
     );
   return result;

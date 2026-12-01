@@ -119,6 +119,38 @@ class SessionTests(unittest.TestCase):
         with closing(sqlite3.connect(self.codex / "state_5.sqlite")) as conn, conn:
             self.assertEqual(conn.execute("SELECT archived FROM threads").fetchone()[0], 0)
 
+    def test_guardian_reviews_use_codex_metadata_rather_than_the_title(self):
+        from session_desk.services.workspace import Workspace
+
+        paths = [codex_session(self.codex, sid) for sid in ("codex-one", "guardian")]
+        database = self.codex / "state_6.sqlite"
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute(
+                "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, title TEXT, archived INTEGER, archived_at INTEGER, thread_source TEXT)"
+            )
+            for path, sid in zip(paths, ("codex-one", "guardian")):
+                db.execute(
+                    "INSERT INTO threads VALUES (?, ?, 'Guardian review', 0, NULL, NULL)",
+                    (sid, str(path)),
+                )
+        with Workspace(self.store()) as workspace:
+            workspace.refresh()
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute(
+                    "UPDATE threads SET thread_source = 'guardian_review' WHERE id = 'guardian'"
+                )
+            workspace.refresh()
+            rows = {row["session_id"]: row for row in workspace.page()["sessions"]}
+            self.assertEqual(rows["guardian"]["session_kind"], "guardian_review")
+            self.assertIsNone(rows["codex-one"]["session_kind"])
+
+    def test_guardian_review_is_detected_from_the_transcript_without_a_codex_index(self):
+        path = codex_session(self.codex)
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        records[0]["payload"]["thread_source"] = "guardian_review"
+        write_jsonl(path, records)
+        self.assertEqual(self.store().scan()[0].session_kind, "guardian_review")
+
     def test_codex_restore_updates_current_index_after_upgrade(self):
         path = codex_session(self.codex)
         db = self.codex / "state_5.sqlite"

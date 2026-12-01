@@ -2,6 +2,35 @@ import { expect, test } from "@playwright/test";
 
 test.describe.configure({ mode: "serial" });
 
+test("reconnects a tab carrying the token from a previous local server", async ({
+  page,
+}) => {
+  const url = "http://127.0.0.1:8768/";
+  await page.route(url, async (route) => {
+    if (!route.request().isNavigationRequest()) return route.continue();
+    const response = await route.fetch();
+    const html = await response.text();
+    await route.fulfill({
+      response,
+      body: html.replace(
+        /"token": "[^"]+"/,
+        '"token": "previous-local-server"',
+      ),
+    });
+  });
+  const expired = page.waitForResponse(
+    (response) =>
+      response.url().includes("/api/catalog") && response.status() === 403,
+  );
+  await page.goto(url);
+  await expired;
+  await page.getByTestId("language-select").selectOption("en");
+  await expect(page.getByTestId("session-row")).toHaveCount(16);
+  await page.getByTestId("row-open").first().click();
+  await expect(page.locator(".message-text").first()).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
 test("local API powers session and memory trash and restore against isolated files", async ({
   page,
   context,
@@ -37,6 +66,7 @@ test("finds full conversations beyond the preview for Claude and Codex", async (
   page,
 }) => {
   await page.goto("http://127.0.0.1:8768");
+  await page.getByTestId("language-select").selectOption("en");
   for (const provider of ["claude", "codex"]) {
     await page
       .locator(`[data-testid="row-open"][data-open^="${provider}:"]`)
@@ -48,6 +78,17 @@ test("finds full conversations beyond the preview for Claude and Codex", async (
         .getByText(`${provider} synthetic middle message 0`, { exact: true }),
     ).toBeVisible();
   }
+  await expect(
+    page
+      .getByTestId("detail-panel")
+      .getByText("Automatic review", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page
+      .getByTestId("detail-panel")
+      .getByText("Review context", { exact: true })
+      .first(),
+  ).toBeVisible();
 });
 
 test("steps through search hits on different pages and renders Markdown locally", async ({
@@ -55,11 +96,14 @@ test("steps through search hits on different pages and renders Markdown locally"
 }) => {
   await page.goto("http://127.0.0.1:8768");
   await page.getByTestId("language-select").selectOption("en");
-  await page.getByTestId("search").fill("Review checkpoint");
+  await page.getByTestId("search").fill('"Review checkpoint"');
   await expect(page.getByTestId("session-row")).toHaveCount(1);
+  await expect(page.getByTestId("session-row").locator("mark")).toHaveText(
+    "Review checkpoint",
+  );
   await page.getByTestId("row-open").click();
   const search = page.getByRole("searchbox", { name: "Find in conversation" });
-  await expect(search).toHaveValue("Review checkpoint");
+  await expect(search).toHaveValue('"Review checkpoint"');
   await expect(page.getByTestId("conversation-match-count")).toHaveText(
     "1 / 2",
   );
@@ -94,8 +138,37 @@ test("steps through search hits on different pages and renders Markdown locally"
     page.getByRole("button", { name: "Find in conversation" }),
   ).toBeFocused();
   await page.getByRole("button", { name: "Back to list" }).click();
-  await expect(page.getByTestId("search")).toHaveValue("Review checkpoint");
+  await expect(page.getByTestId("search")).toHaveValue('"Review checkpoint"');
   await expect(page.getByTestId("row-open")).toBeFocused();
+});
+
+test("folds Claude skill and memory context with their own labels", async ({
+  page,
+}) => {
+  await page.goto("http://127.0.0.1:8768");
+  await page.getByTestId("language-select").selectOption("en");
+  await page.locator('[data-open^="claude:"]').first().click();
+  const skill = page.locator("summary").filter({ hasText: "Skill loaded" });
+  const memory = page.locator("summary").filter({ hasText: "Memory loaded" });
+  await expect(skill).toContainText("review");
+  await expect(memory).toContainText("project.md");
+  const guide = page.getByRole("heading", { name: "Review guide" });
+  const decision = page.getByText("Synthetic memory decision", { exact: true });
+  await expect(guide).toBeHidden();
+  await expect(decision).toBeHidden();
+  await skill.press("Enter");
+  await expect(guide).toBeVisible();
+  await memory.click();
+  await expect(decision).toBeVisible();
+  await page.getByRole("button", { name: "Find in conversation" }).click();
+  await expect(guide).toBeVisible();
+  await expect(decision).toBeVisible();
+  await skill.click();
+  await expect(guide).toBeHidden();
+  await page
+    .getByRole("searchbox", { name: "Find in conversation" })
+    .fill("Review guide");
+  await expect(page.locator(".message-hit mark")).toHaveText("Review guide");
 });
 
 test("searches a saved transcript, copies context and creates a persistent linked note", async ({
@@ -165,6 +238,18 @@ test("opens Antigravity CLI, App and IDE and drills into activity", async ({
   await page.goto("http://127.0.0.1:8768");
   await page.getByTestId("language-select").selectOption("en");
   await page.getByTestId("provider-filter").selectOption("antigravity");
+  const archived = page
+    .getByTestId("session-row")
+    .filter({ hasText: "Archived editor conversation" });
+  await expect(
+    archived.getByText("Metadata only", { exact: true }),
+  ).toBeVisible();
+  await archived.getByTestId("row-open").click();
+  await expect(
+    page
+      .getByTestId("detail-panel")
+      .getByText("Metadata only", { exact: true }),
+  ).toBeVisible();
   await page.getByTestId("search").fill("synthetic shared run");
   await expect(page.getByTestId("session-row")).toHaveCount(3);
   for (const [title, action] of [

@@ -103,6 +103,9 @@ def extract_codex(
         "id": "codex:" + sid,
         "sid": sid,
         "provider": "codex",
+        "session_kind": "guardian_review"
+        if meta.get("thread_source") == "guardian_review"
+        else None,
         "file": str(path),
         "proj": meta.get("cwd") or "(sin proyecto)",
         "branch": git.get("branch") or "",

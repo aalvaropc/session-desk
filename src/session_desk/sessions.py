@@ -63,8 +63,10 @@ class SessionStore:
     def messages(self, identifier: str) -> list[Message]:
         return self.conversation(identifier)[0]
 
-    def conversation(self, identifier: str) -> tuple[list[Message], float]:
-        return self._catalog.conversation(identifier)
+    def conversation(
+        self, identifier: str, *, include_context: bool = False
+    ) -> tuple[list[Message], float]:
+        return self._catalog.conversation(identifier, include_context=include_context)
 
     def trash(
         self,

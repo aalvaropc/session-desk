@@ -32,9 +32,10 @@ import {
 import { diagnosticSummary } from "./diagnostics.js";
 import { icon, type Icon } from "./icons.js";
 import { translate, type TextKey } from "./i18n.js";
+import { matchesSearch, searchPattern } from "./search.js";
 import {
-  normalizeLiteral,
   markedSource,
+  searchExcerpt,
   transcriptMarkdown,
 } from "./transcript.js";
 
@@ -143,6 +144,12 @@ export function workspaceMarkup(state: ViewState): string {
         : "Antigravity";
   const providerBadge = (provider: string): string =>
     `<span class="provider provider-${esc(provider)}"><span class="provider-dot"></span>${providerLabel(provider)}</span>`;
+  const isGuardianReview = (session: Session): boolean =>
+    session.provider === "codex" && session.session_kind === "guardian_review";
+  const guardianLabel = (session: Session): string =>
+    isGuardianReview(session)
+      ? `<span class="guardian-label">${t("guardianReview")}</span>`
+      : "";
   const date = (value: string | number, full = false): string => {
     const parsed = new Date(typeof value === "number" ? value * 1000 : value);
     return Number.isNaN(parsed.getTime())
@@ -206,7 +213,7 @@ export function workspaceMarkup(state: ViewState): string {
       view === "memories"
         ? [...new Set(catalog.memories.map((item) => item.project_path))].sort()
         : projectOptions;
-    return `<div class="toolbar"><label class="search-box">${icon("search")}<input id="search" ${test("search")} type="search" maxlength="500" autocomplete="off" placeholder="${t(view === "sessions" ? "searchSessions" : view === "memories" ? "searchMemories" : "searchTrash")}" aria-label="${t("shortcuts")}" value="${esc(filters.query)}"><kbd>/</kbd></label>${
+    return `<div class="toolbar"><label class="search-box">${icon("search")}<input id="search" ${test("search")} type="search" maxlength="500" autocomplete="off" placeholder="${t(view === "sessions" ? "searchSessions" : view === "memories" ? "searchMemories" : "searchTrash")}" aria-label="${t("shortcuts")}" ${view === "sessions" ? `title="${esc(t("searchExactHint"))}"` : ""} value="${esc(filters.query)}"><kbd>/</kbd></label>${
       view !== "trash"
         ? `<div class="filters"><label><span class="sr-only">${t("provider")}</span><select id="provider" ${test("provider-filter")} aria-label="${t("provider")}">${selectOptions(
             view === "memories" ? providerOptions.slice(0, 2) : providerOptions,
@@ -233,14 +240,46 @@ export function workspaceMarkup(state: ViewState): string {
         : ""
     }</div>`;
   }
+  const sessionSearch =
+    view === "sessions" ? searchPattern(filters.query) : undefined;
+  const searchFields = {
+    title: "title",
+    first_message: "firstMessage",
+    project_path: "project",
+    branch: "branch",
+    session_id: "sessionId",
+  } as const;
+
+  function rowPreview(item: Session | Memory): string {
+    if (!("session_id" in item))
+      return `<span class="row-preview">${esc(item.description)}</span>`;
+    let hit = item.hit;
+    if (!catalog.paged && sessionSearch) {
+      const message = item.messages.find((message) =>
+        matchesSearch(message.text, sessionSearch),
+      );
+      if (message)
+        hit = { snippet: searchExcerpt(message.text, sessionSearch) };
+      else {
+        const fields = Object.keys(
+          searchFields,
+        ) as (keyof typeof searchFields)[];
+        const field = fields.find((field) =>
+          matchesSearch(item[field], sessionSearch),
+        );
+        if (field)
+          hit = { field, snippet: searchExcerpt(item[field], sessionSearch) };
+      }
+    }
+    if (!hit)
+      return `<span class="row-preview">${esc(item.first_message)}</span>`;
+    return `<span class="row-preview row-match">${hit.field ? `<span class="row-match-field">${t(searchFields[hit.field])} · </span>` : ""}${markedSource(hit.snippet, sessionSearch)}</span>`;
+  }
   function row(item: Session | Memory): string {
     const session = "session_id" in item;
     const title = session ? sessionTitle(item) : item.name;
-    const subtitle = session
-      ? item.hit?.snippet || item.first_message
-      : item.description;
     const readOnly = session && item.provider === "antigravity";
-    return `<article class="item-row ${detailId === item.id ? "is-open" : ""} ${selected.has(item.id) ? "is-selected" : ""}" data-id="${esc(item.id)}" ${test(session ? "session-row" : "memory-row")}><label class="row-check"><input type="checkbox" data-select="${esc(item.id)}" ${test("row-select")} aria-label="${esc(t("selectItem") + ": " + title)}" ${selected.has(item.id) ? "checked" : ""} ${readOnly || (listPending && session) ? "disabled" : filesDisabled()}></label><button type="button" class="row-open" data-open="${esc(item.id)}" ${test("row-open")} aria-expanded="${detailId === item.id}" aria-controls="detail-panel"><span class="row-top">${providerBadge(item.provider)}<time datetime="${esc(item.updated_at)}">${date(item.updated_at)}</time></span><span class="row-title">${esc(title)}</span><span class="row-preview">${esc(subtitle)}</span><span class="row-bottom"><span class="row-project">${icon("folder")}${esc(basename(item.project_path) || t("unknownProject"))}</span>${session ? `<span class="message-count">${item.message_count === null ? t("unknownCount") : item.message_count + " " + t("messages")}</span><span class="review-badge ${(reviews[item.id] ?? "pending") === "keep" ? "kept" : ""}">${icon(reviews[item.id] === "keep" ? "check" : "clock")}${t(reviews[item.id] === "keep" ? "keep" : "pending")}</span>` : `<span class="memory-type">${esc(item.memory_type)}</span>${isStale(item) ? `<span class="stale-badge">${t("stale")}</span>` : ""}`}</span></button></article>`;
+    return `<article class="item-row ${detailId === item.id ? "is-open" : ""} ${selected.has(item.id) ? "is-selected" : ""}" data-id="${esc(item.id)}" ${test(session ? "session-row" : "memory-row")}><label class="row-check"><input type="checkbox" data-select="${esc(item.id)}" ${test("row-select")} aria-label="${esc(t("selectItem") + ": " + title)}" ${selected.has(item.id) ? "checked" : ""} ${readOnly || (listPending && session) ? "disabled" : filesDisabled()}></label><button type="button" class="row-open" data-open="${esc(item.id)}" ${test("row-open")} aria-expanded="${detailId === item.id}" aria-controls="detail-panel"><span class="row-top"><span class="row-origin">${providerBadge(item.provider)}${session ? guardianLabel(item) : ""}</span><time datetime="${esc(item.updated_at)}">${date(item.updated_at)}</time></span><span class="row-title">${esc(title)}</span>${rowPreview(item)}<span class="row-bottom"><span class="row-project">${icon("folder")}${esc(basename(item.project_path) || t("unknownProject"))}</span>${session ? `<span class="message-count">${item.has_transcript === false ? t("metadataOnlyLabel") : item.message_count === null ? t("unknownCount") : item.message_count + " " + t("messages")}</span><span class="review-badge ${(reviews[item.id] ?? "pending") === "keep" ? "kept" : ""}">${icon(reviews[item.id] === "keep" ? "check" : "clock")}${t(reviews[item.id] === "keep" ? "keep" : "pending")}</span>` : `<span class="memory-type">${esc(item.memory_type)}</span>${isStale(item) ? `<span class="stale-badge">${t("stale")}</span>` : ""}`}</span></button></article>`;
   }
   function emptyState(filtered: boolean): string {
     return `<div class="empty-state">${icon(view === "sessions" ? "sessions" : view === "memories" ? "memory" : "trash")}<h2>${t(filtered ? "noResults" : "empty")}</h2><p>${t(filtered ? "noResultsDescription" : view === "sessions" ? "emptySessions" : view === "memories" ? "emptyMemories" : "emptyTrash")}</p>${filtered ? button("clear-filters", t("clearFilters"), undefined, 'class="secondary"') : ""}</div>`;
@@ -274,17 +313,17 @@ export function workspaceMarkup(state: ViewState): string {
       : "";
   function messageMarkup(message: ChatMessage, active: boolean): string {
     const presentation = message.presentation;
-    const query = active
-      ? normalizeLiteral(conversationSearch?.query ?? filters.query)
-      : "";
+    const pattern = active
+      ? searchPattern(conversationSearch?.query ?? filters.query)
+      : undefined;
     const text = presentation?.text ?? message.text;
-    const markdown = transcriptMarkdown(text, query);
+    const markdown = transcriptMarkdown(text, pattern);
     const body = `<div class="message-text">${markdown}</div>`;
     const matches = (value: string): boolean =>
-      normalizeLiteral(value).includes(query);
-    const sourceHit = !!query && !markdown.includes("<mark>");
+      !!pattern && matchesSearch(value, pattern);
+    const sourceHit = !!pattern && !markdown.includes("<mark>");
     const original = () =>
-      `<pre class="message-source-text">${markedSource(message.text, query)}</pre>`;
+      `<pre class="message-source-text">${markedSource(message.text, pattern)}</pre>`;
     if (!presentation) {
       return (
         body +
@@ -303,7 +342,7 @@ export function workspaceMarkup(state: ViewState): string {
           .map(
             (block) =>
               `<div class="message-metadata"><strong>${t(block.kind === "USER_SETTINGS_CHANGE" ? "settingsChange" : "additionalMetadata")}</strong>
-            <pre class="message-source-text">${markedSource(block.text, query)}</pre></div>`,
+            <pre class="message-source-text">${markedSource(block.text, pattern)}</pre></div>`,
           )
           .join("")}
         ${presentation.metadata.length ? `<details ${showOriginal ? "open" : ""}><summary>${t("originalMessage")}</summary>${original()}</details>` : original()}
@@ -353,6 +392,19 @@ export function workspaceMarkup(state: ViewState): string {
       ${catalog.mode === "static" ? `<small>${t("conversationFindPreview")}</small>` : ""}
     </div>`;
   }
+  function loadedContext(
+    key: string,
+    label: TextKey,
+    name: string,
+    body: string,
+    match = "",
+    position?: number,
+  ): string {
+    return `<details class="loaded-context" data-context-key="${esc(key)}" data-context-match="${esc(match)}" ${match ? "open" : ""}>
+      <summary data-context-summary="${esc(key)}">${position === undefined ? "" : `<span class="message-number">#${position + 1}</span>`}<strong>${t(label)}</strong>${name ? ` <span class="loaded-context-name">${esc(name)}</span>` : ""}</summary>
+      <div class="loaded-context-body">${body}</div>
+    </details>`;
+  }
   function conversationMarkup(session: Session): string {
     if (session.has_transcript === false)
       return `<p class="muted">${t("metadataOnly")}</p>`;
@@ -372,12 +424,49 @@ export function workspaceMarkup(state: ViewState): string {
         const didCopy = copiedMessage === position;
         const copyLabel = t(didCopy ? "messageCopied" : "copyMessage");
         const noteLabel = t("addNote");
-        return `<article class="message message-${message.role}${active ? " message-hit" : ""}" data-position="${position}" tabindex="-1">
-          <header><span class="message-number">#${position + 1}</span><strong>${message.role === "user" ? t("you") : providerLabel(session.provider)}</strong>
-            <div class="message-actions">${catalog.mode !== "static" ? button("note-add", noteLabel, "memory", `class="icon-button" title="${esc(noteLabel)}" data-position="${position}" ${disabled()}`) : ""}${button("copy-message", copyLabel, didCopy ? "check" : "copy", `class="icon-button" title="${esc(copyLabel)}" data-position="${position}"`)}</div>
-          </header>
-          ${messageMarkup(message, active)}
-        </article>`;
+        const key = `${session.id}/${session.version}/${position}`;
+        const actions = `<div class="message-actions">${catalog.mode !== "static" ? button("note-add", noteLabel, "memory", `class="icon-button" title="${esc(noteLabel)}" data-position="${position}" ${disabled()}`) : ""}${button("copy-message", copyLabel, didCopy ? "check" : "copy", `class="icon-button" title="${esc(copyLabel)}" data-position="${position}"`)}</div>`;
+        const body = messageMarkup(message, active);
+        const context = message.context_kind;
+        const skill = context === "skill";
+        const name = skill
+          ? basename(
+              message.text
+                .split("\n", 1)[0]
+                .slice("Base directory for this skill: ".length)
+                .trim(),
+            )
+          : "";
+        const match = active
+          ? (conversationSearch?.query ?? filters.query)
+          : "";
+        const memories = (after: boolean): string =>
+          (message.loaded_memories ?? [])
+            .map((memory, ordinal) =>
+              memory.after === after
+                ? `<div class="loaded-memory">${loadedContext(
+                    `${key}/${ordinal}`,
+                    "loadedMemory",
+                    memory.name,
+                    `<div class="message-text">${transcriptMarkdown(memory.text)}</div>`,
+                  )} </div>`
+                : "",
+            )
+            .join("");
+        return `${memories(false)}<article class="message message-${context ? "loaded" : message.role}${active ? " message-hit" : ""}" data-position="${position}" tabindex="-1">
+          ${
+            context
+              ? loadedContext(
+                  key,
+                  skill ? "loadedSkill" : "loadedContext",
+                  name,
+                  body,
+                  match,
+                  position,
+                ) + actions
+              : `<header><span class="message-number">#${position + 1}</span><strong>${message.role === "user" ? t(isGuardianReview(session) ? "guardianReviewContext" : "you") : providerLabel(session.provider)}</strong>${actions}</header>${body}`
+          }
+        </article>${memories(true)}`;
       })
       .join("");
     const navigation =
@@ -445,9 +534,11 @@ export function workspaceMarkup(state: ViewState): string {
   function sessionDetail(session: Session): string {
     const command = commandFor(session);
     const count =
-      conversation?.page && catalog.paged
-        ? conversation.page.total
-        : session.message_count;
+      session.has_transcript === false
+        ? null
+        : conversation?.page && catalog.paged
+          ? conversation.page.total
+          : session.message_count;
     const content = {
       conversation: () => conversationMarkup(session),
       resumeContext: sessionContext,
@@ -465,9 +556,10 @@ export function workspaceMarkup(state: ViewState): string {
     );
     return `<header class="session-header">
       <div class="session-heading">
-        <div class="session-location">${providerBadge(session.provider)}${session.variant ? `<span class="session-variant">${sessionVariant(session)}</span>` : ""}<span class="session-project">${icon("folder")}${esc(basename(session.project_path) || t("unknownProject"))}</span>${session.branch ? `<span class="session-branch">${icon("branch")}${esc(session.branch)}</span>` : ""}</div>
+        <div class="session-location">${providerBadge(session.provider)}${guardianLabel(session)}${session.variant ? `<span class="session-variant">${sessionVariant(session)}</span>` : ""}<span class="session-project">${icon("folder")}${esc(basename(session.project_path) || t("unknownProject"))}</span>${session.branch ? `<span class="session-branch">${icon("branch")}${esc(session.branch)}</span>` : ""}</div>
         <div class="session-header-actions">${view === "activity" ? button("close-detail", t("projectReaderBack"), "back", 'class="project-reader-back text-button"') : button("close-detail", t("backList"), "back", 'class="mobile-back text-button"')}${button("reading-mode", modeLabel, readingMode ? "contract" : "expand", `class="text-button reading-toggle" ${readingMode ? 'aria-keyshortcuts="Escape"' : ""}`)}${button("close-detail", t("closeDetail"), "close", `class="icon-button close-detail" title="${t("closeDetail")}"`)}</div>
         <${titleTag} title="${esc(sessionTitle(session))}">${esc(sessionTitle(session))}</${titleTag}>
+        ${isGuardianReview(session) ? `<p class="guardian-description">${t("guardianReviewDescription")}</p>` : ""}
       </div>
       <div class="session-resume">
         ${command ? `<span class="session-command" title="${esc(hint + "\n" + command)}">${icon("terminal")}<code>${esc(command)}</code></span>` : `<p>${hint}</p>`}
@@ -485,7 +577,7 @@ export function workspaceMarkup(state: ViewState): string {
       )
       .join(
         "",
-      )}</div><div class="session-tab-actions">${count == null ? "" : `<span class="session-message-count">${count.toLocaleString(language)} ${t("messages")}</span>`}${detailTab === "conversation" && session.has_transcript !== false ? button("conversation-find-open", t("conversationFind"), "search", `class="icon-button" id="conversation-find-toggle" aria-expanded="${!!conversationSearch}" title="${t("conversationFind")}"`) : ""}</div></div>
+      )}</div><div class="session-tab-actions">${session.has_transcript === false ? `<span class="session-message-count">${t("metadataOnlyLabel")}</span>` : count == null ? "" : `<span class="session-message-count">${count.toLocaleString(language)} ${t("messages")}</span>`}${detailTab === "conversation" && session.has_transcript !== false ? button("conversation-find-open", t("conversationFind"), "search", `class="icon-button" id="conversation-find-toggle" aria-expanded="${!!conversationSearch}" title="${t("conversationFind")}"`) : ""}</div></div>
     ${detailTab === "conversation" && session.has_transcript !== false ? conversationFindbar() : ""}
     <div class="detail-content session-content" id="tab-content" role="tabpanel" aria-labelledby="tab-${detailTab}" tabindex="0"><div class="session-reading-column">${content}</div></div>
     <div class="review-bar"><span>${t(session.provider === "antigravity" ? "antigravityReadOnly" : "review")}</span><div>

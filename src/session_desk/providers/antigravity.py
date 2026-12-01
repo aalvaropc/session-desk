@@ -17,6 +17,7 @@ from .common import records, snippet, timestamp
 VARIANTS = {"cli": "antigravity-cli", "app": "antigravity", "ide": "antigravity-ide"}
 NATIVE_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 TRANSCRIPTS = ("transcript_full.jsonl", "transcript.jsonl")
+CLI_SUMMARY_SOURCE = "CORTEX_TRAJECTORY_SOURCE_CLI"
 
 
 ENVELOPE_TAG = re.compile(r"<(USER_REQUEST|ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[ \t]*")
@@ -132,7 +133,7 @@ def summaries(path: Path) -> dict[str, sqlite3.Row]:
             raise ValueError("Unrecognized Antigravity summaries schema")
         fields = [
             key if key in columns else f"NULL AS {key}"
-            for key in ("title", "preview", "workspace_uris", "last_modified_time")
+            for key in ("title", "preview", "workspace_uris", "last_modified_time", "source")
         ]
         return {
             row["conversation_id"]: row
@@ -157,6 +158,7 @@ class AntigravitySource:
 
 def discover(state) -> Iterator[AntigravitySource]:
     home = state.roots["antigravity"]
+    cli_transcripts: set[str] = set()
     for variant, directory in VARIANTS.items():
         root = home / directory
         database = root / "conversation_summaries.db"
@@ -184,6 +186,21 @@ def discover(state) -> Iterator[AntigravitySource]:
                 (logs / name for name in TRANSCRIPTS if logs and (logs / name).is_file()), None
             )
             info = dict(metadata[sid]) if sid in metadata else {}
+            if variant == "cli" and transcript is not None:
+                try:
+                    with state.safe(transcript, home).open("rb") as stream:
+                        if stream.read(1):
+                            cli_transcripts.add(sid)
+                except (OSError, ValueError):
+                    pass  # The source inspection reports inaccessible transcripts.
+            if (
+                variant == "app"
+                and info.get("source") == CLI_SUMMARY_SOURCE
+                and transcript is None
+                and sid not in opaque
+                and sid in cli_transcripts
+            ):
+                continue
             yield AntigravitySource(
                 transcript or opaque.get(sid) or database,
                 root,

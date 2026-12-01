@@ -94,6 +94,8 @@ class Catalog:
                         idx = metadata.get(row.session_id, {})
                         title, branch, indexed_path = self.codex_fields(idx, row.source_branch)
                         row.title, row.branch = title, branch
+                        if idx.get("thread_source") == "guardian_review":
+                            row.session_kind = "guardian_review"
                         index_paths[row.id] = indexed_path
                     registry[row.id] = row
                     fingerprints[row.id] = before
@@ -131,10 +133,11 @@ class Catalog:
                     raise ValueError("Identificador de sesión inválido")
                 source_branch = raw["branch"] if isinstance(raw["branch"], str) else ""
                 if provider == "codex":
-                    title, branch, indexed_path = self.codex_fields(
-                        metadata.get(sid, {}), source_branch
-                    )
+                    idx = metadata.get(sid, {})
+                    title, branch, indexed_path = self.codex_fields(idx, source_branch)
                     raw["title"], raw["branch"] = title, branch
+                    if idx.get("thread_source") == "guardian_review":
+                        raw["session_kind"] = "guardian_review"
                     index_paths[identifier] = indexed_path
                 for key in ("title", "first", "proj", "branch", "match"):
                     if not isinstance(raw[key], str):
@@ -146,6 +149,15 @@ class Catalog:
                 if before != self.state.fingerprint(path):
                     self.state.warn("changed_during_scan", "File changed during scan", path)
                     continue
+                preview_messages: list[Message] = []
+                for preview in raw["last"] if previews else ():
+                    message: Message = {
+                        "role": "user" if preview["r"] == "u" else "assistant",
+                        "text": preview["t"],
+                    }
+                    if kind := preview.get("context_kind"):
+                        message["context_kind"] = kind
+                    preview_messages.append(message)
                 row = Session(
                     identifier,
                     sid,
@@ -164,14 +176,12 @@ class Catalog:
                     before[1],
                     raw["msgs"],
                     raw["prompts"],
-                    [
-                        {"role": "user" if m["r"] == "u" else "assistant", "text": m["t"]}
-                        for m in (raw["last"] if previews else [])
-                    ],
+                    preview_messages,
                     raw["match"],
                     version,
                     activity_source="recorded" if raw.get("activity") else "file",
                     source_branch=source_branch,
+                    session_kind=raw.get("session_kind"),
                 )
             except (OSError, ValueError, TypeError) as error:
                 self.state.warn("session_read", error, path)
@@ -208,7 +218,9 @@ class Catalog:
             path if isinstance(path, str) else None,
         )
 
-    def conversation(self, identifier: str) -> tuple[list[Message], float]:
+    def conversation(
+        self, identifier: str, *, include_context: bool = False
+    ) -> tuple[list[Message], float]:
         from ..providers.claude import load_messages
         from ..providers.codex import load_codex_messages
 
@@ -226,7 +238,7 @@ class Catalog:
         if row.provider == "antigravity":
             messages, latest = read_steps(path)
         elif row.provider == "claude":
-            messages = load_messages(str(path))
+            messages = load_messages(str(path), include_context=include_context)
         else:
             messages = load_codex_messages(path)
         if self.state.fingerprint(path) != before:

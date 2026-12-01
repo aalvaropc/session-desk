@@ -19,6 +19,61 @@ class WorkspaceTests(unittest.TestCase):
         self.agy = self.root / "gemini"
         self.store = SessionStore(self.root / "claude", self.root / "codex", self.agy)
 
+    def test_claude_loaded_context_keeps_message_positions_and_resume_request(self):
+        from test_sessions import write_jsonl
+
+        from session_desk.services.workspace import Workspace
+
+        records = [
+            {"type": "user", "cwd": str(self.project), "message": {"content": "Review this"}},
+            {
+                "type": "attachment",
+                "attachment": {
+                    "type": "nested_memory",
+                    "displayPath": "notes/project.md",
+                    "content": {"type": "text", "content": "Project decision"},
+                },
+            },
+            {"type": "assistant", "message": {"content": "I reviewed it"}},
+            {
+                "type": "user",
+                "isMeta": True,
+                "message": {
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "Base directory for this skill: /skills/review\n\nGuide",
+                        }
+                    ]
+                },
+            },
+        ]
+        write_jsonl(self.store.roots["claude"] / "projects" / "-fixture" / "review.jsonl", records)
+        index = self.root / "workspace.sqlite3"
+        with Workspace(self.store, index) as workspace:
+            workspace.refresh()
+            row = next(iter(workspace.rows.values()))
+            page = workspace.message_page(row.id, 0)
+            self.assertEqual(page["total"], 3)
+            self.assertEqual(page["messages"][1]["loaded_memories"][0]["text"], "Project decision")
+            self.assertEqual(page["messages"][2]["context_kind"], "skill")
+            self.assertEqual(page["context"]["user"], {"position": 0, "text": "Review this"})
+            self.assertEqual(row.prompt_count, 1)
+            self.assertEqual(workspace.message_match(row.id, "Guide", 0)["position"], 2)
+            workspace.save_note(None, row.id, 2, "Guide", "Review later")
+            workspace.db.execute("UPDATE indexed_session SET message_format = 0")
+            workspace.db.execute("UPDATE message SET context_kind = NULL, loaded_memories = NULL")
+            workspace.db.commit()
+        with Workspace(self.store, index) as workspace:
+            workspace.refresh()
+            self.assertEqual(
+                workspace.db.execute("SELECT message_format FROM indexed_session").fetchone()[0], 0
+            )
+            page = workspace.message_page(row.id, 0)
+            self.assertEqual(page["messages"][2]["context_kind"], "skill")
+            self.assertEqual(page["context"]["user"]["position"], 0)
+            self.assertTrue(workspace.notes()[0]["source_available"])
+
     def antigravity(self, variant, transcript=True):
         native_id = "b0000000-0000-0000-0000-000000000001"
         root = self.agy / variant
@@ -56,6 +111,82 @@ class WorkspaceTests(unittest.TestCase):
                 json.dumps({"type": "USER_INPUT", "content": "duplicate file"}), encoding="utf-8"
             )
         return path
+
+    def test_antigravity_app_cli_summary_is_deduplicated_when_transcript_exists(self):
+        from session_desk.services.workspace import Workspace
+
+        cli_path = self.antigravity("antigravity-cli")
+        app_path = self.antigravity("antigravity", transcript=False)
+        source = self.agy / "antigravity" / "conversation_summaries.db"
+        with Workspace(self.store, self.root / "mirrors.sqlite3") as workspace:
+            workspace.refresh()
+            rows = {row.variant: row for row in workspace.rows.values()}
+            cli = rows["cli"]
+            app = rows["app"]
+            workspace.save_note(None, cli.id, 0, "Original request", "Keep this link")
+            with closing(sqlite3.connect(source)) as db, db:
+                db.execute("ALTER TABLE conversation_summaries ADD COLUMN source TEXT")
+                db.execute(
+                    "UPDATE conversation_summaries SET source = 'CORTEX_TRAJECTORY_SOURCE_CLI'"
+                )
+            workspace.refresh()
+            self.assertEqual(list(workspace.rows), [cli.id])
+            self.assertEqual(workspace.rows[cli.id].message_count, 2)
+            self.assertEqual(workspace.page(query="Two words/middle")["total"], 1)
+            self.assertTrue(workspace.notes()[0]["source_available"])
+            self.assertIsNone(workspace.message_page(app.id, 0))
+
+            app_path.write_text(
+                json.dumps({"type": "USER_INPUT", "content": "Separate App transcript"}) + "\n",
+                encoding="utf-8",
+            )
+            workspace.refresh()
+            self.assertTrue(workspace.rows[app.id].has_transcript)
+            app_path.unlink()
+            cli_path.unlink()
+            cli_path.with_name("transcript.jsonl").unlink()
+            workspace.refresh()
+            self.assertIn(app.id, workspace.rows)
+            self.assertFalse(workspace.rows[app.id].has_transcript)
+
+    def test_search_shows_the_match_and_quotes_require_whole_words(self):
+        from test_sessions import write_jsonl
+
+        from session_desk.services.workspace import Workspace
+
+        source = self.store.roots["claude"] / "projects" / "-fixture"
+        write_jsonl(
+            source / "word.jsonl",
+            [
+                {"type": "custom-title", "customTitle": "Synthetic keyword"},
+                {"type": "user", "message": {"content": "Check ccusage"}},
+                {
+                    "type": "assistant",
+                    "message": {"content": "Straße and more context " * 100 + "API usage report"},
+                },
+            ],
+        )
+        write_jsonl(
+            source / "substring.jsonl",
+            [{"type": "user", "message": {"content": "Check ccusage only"}}],
+        )
+        with Workspace(self.store) as workspace:
+            workspace.refresh()
+            self.assertEqual(workspace.page(query="usage")["total"], 2)
+            for fts in (workspace.fts, False):
+                workspace.fts = fts
+                page = workspace.page(query='"usage"')
+                self.assertEqual(page["total"], 1)
+                match = page["sessions"][0]["hit"]
+                self.assertEqual(match["position"], 1)
+                self.assertIn("usage", match["snippet"][:24])
+                session_id = page["sessions"][0]["id"]
+                self.assertEqual(
+                    workspace.message_match(session_id, '"usage"', 0),
+                    {"total": 1, "position": 1},
+                )
+            title = workspace.page(query="keyword")["sessions"][0]["hit"]
+            self.assertEqual(title, {"field": "title", "snippet": "Synthetic keyword"})
 
     def test_antigravity_surfaces_are_distinct_and_read_only(self):
         path = self.antigravity("antigravity-cli")

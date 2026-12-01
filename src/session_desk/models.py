@@ -19,8 +19,16 @@ class MessageText(TypedDict):
     text: str
 
 
+class LoadedMemory(TypedDict):
+    name: str
+    text: str
+    after: bool
+
+
 class Message(MessageText, total=False):
     presentation: MessagePresentation
+    context_kind: str
+    loaded_memories: List[LoadedMemory]
 
 
 class BatchError(TypedDict):
@@ -57,6 +65,7 @@ class Session(Serializable):
     has_transcript: bool = True
     activity_source: str = "file"
     source_branch: Optional[str] = None
+    session_kind: Optional[str] = None
 
 
 @dataclass

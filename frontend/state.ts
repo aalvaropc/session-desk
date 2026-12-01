@@ -1,4 +1,5 @@
 import type { Filters, Memory, Review, Session } from "./types.js";
+import { matchesSearch, searchPattern } from "./search.js";
 interface StorageReader {
   getItem(key: string): string | null;
 }
@@ -77,7 +78,7 @@ export function filterSessions(
   filters: Filters,
   reviews: Record<string, Review>,
 ): Session[] {
-  const query = filters.query.trim().toLocaleLowerCase();
+  const pattern = searchPattern(filters.query);
   return sessions
     .filter(
       (session) =>
@@ -86,7 +87,7 @@ export function filterSessions(
           projectContains(filters.project, session.project_path)) &&
         (filters.review === "all" ||
           (reviews[session.id] ?? "pending") === filters.review) &&
-        (!query ||
+        (!pattern ||
           [
             session.title,
             session.first_message,
@@ -94,10 +95,7 @@ export function filterSessions(
             session.branch,
             session.session_id,
             ...session.messages.map((message) => message.text),
-          ]
-            .join(" ")
-            .toLocaleLowerCase()
-            .includes(query)),
+          ].some((value) => matchesSearch(value, pattern))),
     )
     .sort(
       (a, b) =>

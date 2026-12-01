@@ -668,6 +668,24 @@ time {
   margin-bottom: 7px;
   color: var(--muted);
 }
+.row-origin {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  min-width: 0;
+}
+.guardian-label {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.guardian-description {
+  grid-column: 1 / -1;
+  margin: 0 0 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
 .provider {
   display: inline-flex;
   align-items: center;
@@ -708,6 +726,16 @@ time {
   text-overflow: ellipsis;
   overflow: hidden;
   margin-top: 5px;
+}
+.row-preview.row-match {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.row-match-field {
+  font-weight: 500;
 }
 .row-bottom {
   display: flex;
@@ -2073,7 +2101,8 @@ dialog p {
   border-inline-start-color: var(--accent);
 }
 
-.message-hit mark {
+.message-hit mark,
+.row-match mark {
   color: var(--ink);
   background: color-mix(in srgb, var(--accent) 23%, var(--surface));
 }
@@ -2646,6 +2675,49 @@ dialog p {
   font: inherit;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.message.message-loaded {
+  position: relative;
+  padding-block-end: 0;
+}
+.message-loaded:not(.message-hit) {
+  background: transparent;
+}
+.message-loaded > .message-actions {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 6px;
+}
+.loaded-memory {
+  margin-block: 8px;
+  padding-inline: 16px;
+  border-block-end: 1px solid var(--line);
+}
+.loaded-context > summary {
+  min-height: 36px;
+  padding-block: 8px;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.message-loaded summary {
+  padding-inline-end: 90px;
+}
+.loaded-context .message-number {
+  margin-inline: 5px 9px;
+}
+.loaded-context strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+.loaded-context-name {
+  margin-inline-start: 5px;
+}
+.loaded-context-body {
+  padding: 4px 0 12px 14px;
+  border-inline-start: 1px solid var(--line);
 }
 
 #diagnostics-dialog {

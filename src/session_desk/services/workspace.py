@@ -4,10 +4,12 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import time
 import uuid
 from contextlib import nullcontext
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, ContextManager
 
@@ -22,10 +24,31 @@ PROJECT_PAGE_SIZE = 10
 CONTEXT_EXCERPT_SIZE = 600
 IMPORT_BATCH_SIZE = 25
 IMPORT_BATCH_SECONDS = 1.0
+MESSAGE_FORMAT = 1
 
 
 def normalized(text: str) -> str:
     return " ".join(text.casefold().split())
+
+
+def search_query(query: str) -> tuple[str, bool]:
+    query = query.strip()
+    quoted = len(query) > 2 and query[0] == query[-1] == '"'
+    return normalized(query[1:-1] if quoted else query), quoted
+
+
+@lru_cache(maxsize=64)
+def whole_pattern(needle: str) -> re.Pattern[str]:
+    start = r"(?<!\w)" if re.match(r"\w", needle) else ""
+    end = r"(?!\w)" if re.search(r"\w$", needle) else ""
+    return re.compile(start + re.escape(needle) + end)
+
+
+def match_offset(text: str, needle: str, whole: bool = False) -> int:
+    if not whole:
+        return text.find(needle)
+    match = whole_pattern(needle).search(text)
+    return match.start() if match is not None else -1
 
 
 def project_contains(project: str, path: str) -> bool:
@@ -52,13 +75,26 @@ def workspace_path(directory: Path, store: SessionStore) -> Path:
     return directory / "workspaces" / workspace_key(store) / "workspace.sqlite3"
 
 
-def result_snippet(text: str, needle: str) -> str:
+def result_snippet(text: str, needle: str, whole: bool = False) -> str:
     words = " ".join(text.split())
-    offset = words.casefold().find(needle)
+    folded = words.casefold()
+    offset = match_offset(folded, needle, whole)
     if offset < 0:
         return words[:180]
-    start = max(0, offset - 65)
-    end = min(len(words), offset + len(needle) + 65)
+    hit_end = offset + len(needle)
+    if len(words) != len(folded):
+        # Case folding can expand a character, so the indexed offset is not a source offset.
+        folded_offset = 0
+        for index, character in enumerate(words):
+            next_offset = folded_offset + len(character.casefold())
+            if folded_offset <= offset < next_offset:
+                offset_in_source = index
+            if folded_offset < hit_end <= next_offset:
+                offset, hit_end = offset_in_source, index + 1
+                break
+            folded_offset = next_offset
+    start = max(0, offset - 14)
+    end = min(len(words), hit_end + 75)
     return ("…" if start else "") + words[start:end] + ("…" if end < len(words) else "")
 
 
@@ -72,10 +108,14 @@ class Workspace:
             os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
         self.db = sqlite3.connect(path if path is not None else ":memory:", check_same_thread=False)
         self.db.row_factory = sqlite3.Row
+        self.db.create_function(
+            "whole_match", 2, lambda text, needle: match_offset(text, needle, True) >= 0
+        )
         if path is not None:
             self.db.execute("PRAGMA journal_mode = WAL").fetchone()
         self.rows: dict[str, Session] = {}
         self.library: dict[str, Any] | None = None
+        self.context_cache: dict[tuple[str, str], dict[int, dict[str, Any]]] = {}
         self.db.executescript("""
             PRAGMA foreign_keys = ON;
             PRAGMA secure_delete = ON;
@@ -86,7 +126,8 @@ class Workspace:
                 latest REAL NOT NULL,
                 count INTEGER NOT NULL,
                 prompts INTEGER NOT NULL,
-                snapshot TEXT NOT NULL
+                snapshot TEXT NOT NULL,
+                message_format INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS message (
                 rowid INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -95,6 +136,8 @@ class Workspace:
                 role TEXT NOT NULL,
                 text TEXT NOT NULL,
                 search_text TEXT NOT NULL,
+                context_kind TEXT,
+                loaded_memories TEXT,
                 UNIQUE(session_id, position)
             );
             CREATE TABLE IF NOT EXISTS review (
@@ -152,9 +195,15 @@ class Workspace:
         )
 
         with self.db:
-            columns = {row["name"] for row in self.db.execute("PRAGMA table_info(note)")}
-            if "project_path" not in columns:
-                self.db.execute("ALTER TABLE note ADD COLUMN project_path TEXT")
+            for table, additions in (
+                ("note", {"project_path": "TEXT"}),
+                ("indexed_session", {"message_format": "INTEGER NOT NULL DEFAULT 0"}),
+                ("message", {"context_kind": "TEXT", "loaded_memories": "TEXT"}),
+            ):
+                columns = {row["name"] for row in self.db.execute(f"PRAGMA table_info({table})")}
+                for name, definition in additions.items():
+                    if name not in columns:
+                        self.db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
             self.backfill_note_projects(self.rows)
 
     def backfill_note_projects(self, rows: dict[str, Session]) -> None:
@@ -288,31 +337,49 @@ class Workspace:
                 self.rows = rows
 
     def write_session(self, row: Session, messages: list[Message], latest: float) -> None:
-        first = next((message["text"] for message in messages if message["role"] == "user"), "")
+        prompts = [
+            message
+            for message in messages
+            if message["role"] == "user" and not message.get("context_kind")
+        ]
+        first = prompts[0]["text"] if prompts else ""
         stats = {
             "first_message": (request_text(first) if row.provider == "antigravity" else first)[
                 :300
             ],
             "latest": latest,
             "count": len(messages),
-            "prompts": sum(message["role"] == "user" for message in messages),
+            "prompts": len(prompts),
         }
         self.apply_metadata(row, stats)
         self.db.execute("DELETE FROM indexed_session WHERE id = ?", (row.id,))
         self.db.execute(
-            """INSERT INTO indexed_session VALUES (:id, :version, :first_message,
-               :latest, :count, :prompts, :snapshot)""",
+            """INSERT INTO indexed_session (id, version, first_message, latest, count, prompts,
+               snapshot, message_format) VALUES (:id, :version, :first_message,
+               :latest, :count, :prompts, :snapshot, :message_format)""",
             {
                 "id": row.id,
                 "version": row.version,
+                "message_format": MESSAGE_FORMAT,
                 **stats,
                 "snapshot": json.dumps(row.to_dict(), ensure_ascii=False),
             },
         )
         self.db.executemany(
-            "INSERT INTO message(session_id, position, role, text, search_text) VALUES (?, ?, ?, ?, ?)",
+            """INSERT INTO message(session_id, position, role, text, search_text, context_kind,
+               loaded_memories) VALUES (?, ?, ?, ?, ?, ?, ?)""",
             (
-                (row.id, position, message["role"], message["text"], normalized(message["text"]))
+                (
+                    row.id,
+                    position,
+                    message["role"],
+                    message["text"],
+                    normalized(message["text"]),
+                    message.get("context_kind"),
+                    json.dumps(message["loaded_memories"], ensure_ascii=False)
+                    if message.get("loaded_memories")
+                    else None,
+                )
                 for position, message in enumerate(messages)
             ),
         )
@@ -371,7 +438,7 @@ class Workspace:
         available = self.scoped_rows(project_scope, grep_scope)
         reviews = dict(self.db.execute("SELECT session_id, state FROM review"))
         projects = sorted({row.project_path for row in available if row.project_path})
-        needle = normalized(query)
+        needle, whole = search_query(query)
         rows = [
             row
             for row in available
@@ -379,19 +446,18 @@ class Workspace:
             and (not project or project_contains(project, row.project_path))
             and (review == "all" or reviews.get(row.id, "pending") == review)
         ]
-        hits = self.hits(needle) if needle and rows else {}
+        hits = self.hits(needle, whole) if needle and rows else {}
+        metadata_hits = {}
         if needle:
-            rows = [
-                row
-                for row in rows
-                if row.id in hits
-                or needle
-                in normalized(
-                    " ".join(
-                        (row.title, row.first_message, row.project_path, row.branch, row.session_id)
-                    )
-                )
-            ]
+            for row in rows:
+                if row.id in hits:
+                    continue
+                for field in ("title", "first_message", "project_path", "branch", "session_id"):
+                    value = getattr(row, field)
+                    if match_offset(normalized(value), needle, whole) >= 0:
+                        metadata_hits[row.id] = (field, value)
+                        break
+            rows = [row for row in rows if row.id in hits or row.id in metadata_hits]
         if sort == "title":
             rows.sort(
                 key=lambda row: (normalized(row.title or row.first_message), row.id),
@@ -400,7 +466,11 @@ class Workspace:
         else:
             rows.sort(key=lambda row: (row.timestamp, row.id), reverse=not ascending)
         paged = rows[offset : offset + PAGE_SIZE]
-        snippets = self.snippets(needle, [hits[row.id] for row in paged if row.id in hits])
+        snippets = self.snippets(needle, [hits[row.id] for row in paged if row.id in hits], whole)
+        for row in paged:
+            if row.id in metadata_hits:
+                field, value = metadata_hits[row.id]
+                snippets[row.id] = {"field": field, "snippet": result_snippet(value, needle, whole)}
         return {
             "sessions": [
                 {
@@ -423,7 +493,7 @@ class Workspace:
             and (not grep or row.match)
         ]
 
-    def hits(self, needle: str) -> dict[str, int]:
+    def hits(self, needle: str, whole: bool = False) -> dict[str, int]:
         indexed = self.fts and len(needle) >= 3 and "\x00" not in needle
         source = (
             "message JOIN message_fts ON message.rowid = message_fts.rowid"
@@ -433,15 +503,20 @@ class Workspace:
         condition = "message_fts MATCH ? AND " if indexed else ""
         phrase = '"' + needle.replace('"', '""') + '"'
         parameters = (phrase, needle) if indexed else (needle,)
+        literal = (
+            "whole_match(message.search_text, ?)" if whole else "instr(message.search_text, ?) > 0"
+        )
         return dict(
             self.db.execute(
                 f"""SELECT message.session_id, min(message.rowid) FROM {source}
-                    WHERE {condition}instr(message.search_text, ?) > 0 GROUP BY message.session_id""",
+                    WHERE {condition}{literal} GROUP BY message.session_id""",
                 parameters,
             )
         )
 
-    def snippets(self, needle: str, matches: list[int]) -> dict[str, dict[str, Any]]:
+    def snippets(
+        self, needle: str, matches: list[int], whole: bool = False
+    ) -> dict[str, dict[str, Any]]:
         placeholders = ", ".join("?" for _ in matches)
         if not matches:
             return {}
@@ -456,7 +531,7 @@ class Workspace:
                 presentation = user_request(text)
                 if presentation is not None:
                     visible = presentation["text"]
-                    matches_visible = needle in normalized(visible)
+                    matches_visible = match_offset(normalized(visible), needle, whole) >= 0
                     if matches_visible:
                         text = visible
                     else:
@@ -464,13 +539,13 @@ class Workspace:
                             (
                                 block["text"]
                                 for block in presentation["metadata"]
-                                if needle in normalized(block["text"])
+                                if match_offset(normalized(block["text"]), needle, whole) >= 0
                             ),
                             text,
                         )
             snippets[identifier] = {
                 "position": row["position"],
-                "snippet": result_snippet(text, needle),
+                "snippet": result_snippet(text, needle, whole),
             }
         return snippets
 
@@ -484,11 +559,12 @@ class Workspace:
         ]
 
     def message_match(self, identifier: str, query: str, offset: int) -> dict[str, int | None]:
-        needle = normalized(query)
+        needle, whole = search_query(query)
         if not needle:
             return {"total": 0, "position": None}
         # Restrict the literal scan to the requested session using its position index.
-        criteria = "FROM message WHERE session_id = ? AND instr(search_text, ?) > 0"
+        literal = "whole_match(search_text, ?)" if whole else "instr(search_text, ?) > 0"
+        criteria = f"FROM message WHERE session_id = ? AND {literal}"
         parameters = (identifier, needle)
         total = self.db.execute(f"SELECT count(*) {criteria}", parameters).fetchone()[0]
         position = None
@@ -500,17 +576,28 @@ class Workspace:
         return {"total": total, "position": position}
 
     def message_page(self, identifier: str, offset: int) -> dict[str, Any] | None:
-        if not self.db.execute(
-            "SELECT 1 FROM indexed_session WHERE id = ?", (identifier,)
-        ).fetchone():
+        saved = self.db.execute(
+            "SELECT count, version, message_format FROM indexed_session WHERE id = ?", (identifier,)
+        ).fetchone()
+        if not saved:
             return None
         count = self.db.execute(
             "SELECT count(*) FROM message WHERE session_id = ?", (identifier,)
         ).fetchone()[0]
         messages = [
-            dict(row)
+            {
+                "role": row["role"],
+                "text": row["text"],
+                **({"context_kind": row["context_kind"]} if row["context_kind"] else {}),
+                **(
+                    {"loaded_memories": json.loads(row["loaded_memories"])}
+                    if row["loaded_memories"]
+                    else {}
+                ),
+            }
             for row in self.db.execute(
-                "SELECT role, text FROM message WHERE session_id = ? ORDER BY position LIMIT ? OFFSET ?",
+                """SELECT role, text, context_kind, loaded_memories FROM message
+                   WHERE session_id = ? ORDER BY position LIMIT ? OFFSET ?""",
                 (identifier, MESSAGE_PAGE_SIZE, offset),
             )
         ]
@@ -518,30 +605,70 @@ class Workspace:
             messages = [
                 dict(present_message(message["role"], message["text"])) for message in messages
             ]
+        elif annotations := self.legacy_context(identifier, saved):
+            for position, message in enumerate(messages, offset):
+                message.update(annotations.get(position, {}))
         return {
             "messages": messages,
             "total": count,
             "offset": offset,
-            "context": self.session_context(identifier),
+            "context": self.session_context(identifier, saved=saved),
         }
 
+    def legacy_context(self, identifier: str, saved: sqlite3.Row) -> dict[int, dict[str, Any]]:
+        if self.rows[identifier].provider != "claude" or saved["message_format"] == MESSAGE_FORMAT:
+            return {}
+        # Unchanged catalogs keep their search rows. Read only the requested legacy session.
+        key = (identifier, saved["version"])
+        if key not in self.context_cache:
+            try:
+                messages, _ = self.store.conversation(identifier, include_context=True)
+            except (OSError, ValueError, KeyError):
+                return {}
+            if len(messages) != saved["count"]:
+                return {}
+            if len(self.context_cache) >= 8:
+                self.context_cache.pop(next(iter(self.context_cache)))
+            annotations: dict[int, dict[str, Any]] = {}
+            for position, item in enumerate(messages):
+                if kind := item.get("context_kind"):
+                    annotations.setdefault(position, {})["context_kind"] = kind
+                if memories := item.get("loaded_memories"):
+                    annotations.setdefault(position, {})["loaded_memories"] = memories
+            self.context_cache[key] = annotations
+        return self.context_cache[key]
+
     def session_context(
-        self, identifier: str, limit: int | None = None
+        self, identifier: str, limit: int | None = None, *, saved: sqlite3.Row | None = None
     ) -> dict[str, dict[str, Any]]:
         antigravity = self.rows[identifier].provider == "antigravity"
+        if saved is None and self.rows[identifier].provider == "claude":
+            saved = self.db.execute(
+                "SELECT count, version, message_format FROM indexed_session WHERE id = ?",
+                (identifier,),
+            ).fetchone()
+        annotations = self.legacy_context(identifier, saved) if saved is not None else {}
         context = {}
         for role in ("user", "assistant"):
-            message = self.db.execute(
+            candidates = self.db.execute(
                 """SELECT position, CASE WHEN ? IS NULL THEN text ELSE substr(text, 1, ?) END AS text
-                   FROM message WHERE session_id = ? AND role = ?
-                   ORDER BY position DESC LIMIT 1""",
+                   FROM message WHERE session_id = ? AND role = ? AND context_kind IS NULL
+                   ORDER BY position DESC""",
                 (
                     None if antigravity and role == "user" else limit,
                     (limit or 0) + 1,
                     identifier,
                     role,
                 ),
-            ).fetchone()
+            )
+            message = next(
+                (
+                    item
+                    for item in candidates
+                    if "context_kind" not in annotations.get(item["position"], {})
+                ),
+                None,
+            )
             if message is not None:
                 value = dict(message)
                 if antigravity and role == "user":

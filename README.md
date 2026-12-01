@@ -37,11 +37,15 @@ Open the printed address. Press Ctrl+C in that terminal to stop the demo.
 ## Use the workspace
 
 - **Sessions** searches readable transcripts, titles, projects and session IDs.
-  Open a result to jump to a matching message. **Find in conversation** shows
+  Matching excerpts highlight the query. Use quotes, such as `"usage"`, to match
+  whole words. Open a result to jump to its matching message. **Find in conversation** shows
   the number of matching messages and lets you step through them across pages.
   The reader displays Markdown, including code blocks and tables. Copy or save
-  a message as a note to keep its Markdown source. Use **Resume context** for the latest request
-  and reply, or **Details** for the session ID, source file and timestamp.
+  a message as a note to keep its Markdown source. Claude Code skills and
+  memory attachments open from collapsed sections in the reader. Use
+  **Resume context** for the latest request and reply, or **Details** for the
+  session ID, source file and timestamp.
+  Codex Guardian sessions are labeled **Automatic review** in the list and reader.
   On desktop, **Reading mode** gives the thread more space. Press Escape to
   return to the previous layout.
 - **Activity** lists projects by latest activity. Open a project to see its
@@ -72,8 +76,10 @@ Use `--claude-home`, `--codex-home` or `--antigravity-home` to customize
 discovery. The Antigravity option points at the shared parent directory.
 Use `--project` to scope an entire launch to a project path substring.
 
-Session Desk reads Antigravity JSONL and conversation summaries. Some
-native conversations are available as metadata only. In readable transcripts,
+Session Desk reads Antigravity JSONL and conversation summaries. When the App
+mirrors a CLI session and the CLI transcript is available, the catalog shows
+the CLI conversation once. Some native conversations are available as metadata
+only. In readable transcripts,
 the reader shows the request from a recognized Antigravity wrapper and tucks
 timestamps and settings changes under **Antigravity metadata**. Expand
 **Original text** to inspect the source. **Copy message** and **Copy context**

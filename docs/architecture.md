@@ -68,7 +68,8 @@ changed destinations and invalid manifests using temporary directories.
 The live page bootstraps its configuration before requesting the catalog and
 session pages. Session lists use pages of 50 and the reader loads messages in
 pages of 40. Search returns the position and excerpt of one matching message
-per session. The reader uses the catalog ID, session version and message
+per session, or the matched catalog field when the match is in the metadata.
+Quoted queries require word boundaries. The reader uses the catalog ID, session version and message
 position when opening a match or a project excerpt. In-thread search uses the
 same normalized literal query, restricted to the indexed messages of that
 session. Each request returns the match count and one position without loading
@@ -76,7 +77,14 @@ the rest of the transcript. Browser state also tracks
 request identity to disregard outdated responses. Existing reviews migrate
 from browser storage to the workspace database.
 
+After a server restart, a tab can reload the same-origin bootstrap token
+for the same workspace and retry its read request once.
+
 The reader presents Conversation, Resume context and Details as separate tabs.
+Claude Code rows marked as loaded context keep their original message
+positions. Its recorded memory attachments appear next to the surrounding
+messages in the local reader. Existing indexes read this metadata on demand
+for the requested session. Resume context selects the latest human request.
 The Markdown renderer escapes raw HTML, displays image descriptions as text and
 permits explicitly opened HTTP and HTTPS links. Copy, notes and source links
 continue to use the provider message and its original position.
@@ -106,7 +114,8 @@ notes. A note retains a source fingerprint so a changed message at the same posi
 doesn't silently become its new source.
 
 Antigravity prefers recognized JSONL when both it and an opaque native source
-exist. The workspace can list metadata for conversations with no readable
+exist. An App summary tagged as a CLI copy is omitted when the exact native ID
+has a CLI transcript and the App has only the summary. The workspace can list metadata for conversations with no readable
 transcript. The adapter opens provider files for reading. Metadata in the
 provider's SQLite write-ahead log becomes visible after the provider
 checkpoints it.

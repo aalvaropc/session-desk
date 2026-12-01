@@ -17,6 +17,7 @@ export function embeddedConversation(session: Session): ConversationPage {
   const messages = session.messages;
   const context: ConversationPage["context"] = {};
   messages.forEach((message, position) => {
+    if (message.context_kind) return;
     context[message.role] = {
       text: message.presentation?.text ?? message.text,
       position,

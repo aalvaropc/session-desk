@@ -11,6 +11,8 @@ export type Language = "en" | "es";
 export interface ChatMessage {
   role: "user" | "assistant";
   text: string;
+  context_kind?: "skill" | "context";
+  loaded_memories?: { name: string; text: string; after: boolean }[];
   presentation?: {
     text: string;
     metadata: {
@@ -37,9 +39,15 @@ export interface Session {
   match: string;
   version: string;
   variant?: "cli" | "app" | "ide";
+  session_kind?: "guardian_review" | null;
   has_transcript?: boolean;
   activity_source?: "recorded" | "file";
-  hit?: { position: number; snippet: string } | null;
+  hit?: {
+    position?: number;
+    snippet: string;
+    field?:
+      "title" | "first_message" | "project_path" | "branch" | "session_id";
+  } | null;
   review?: Review;
 }
 export interface Memory {
